@@ -45,6 +45,7 @@ def build(suffix, release_compiler):
     print(run('python3', ROOT / 'tests/transport.py', BIN).decode().strip())
     print(run('python3', ROOT / 'tests/admission.py', BIN).decode().strip())
     print(run('python3', ROOT / 'tests/doctor.py', BIN).decode().strip())
+    print(run('python3', ROOT / 'tests/health.py', BIN).decode().strip())
     print(run('python3', ROOT / 'tests/persistence.py', BIN).decode().strip())
     print(run('python3', ROOT / 'tests/storage.py', BIN).decode().strip())
     name = 'marrow-builder-' + suffix
@@ -86,6 +87,7 @@ def build(suffix, release_compiler):
         print(execute('python3', 'tests/transport.py', './marrow-arm64').decode().strip())
         print(execute('python3', 'tests/admission.py', './marrow-arm64').decode().strip())
         print(execute('python3', 'tests/doctor.py', './marrow-arm64').decode().strip())
+        print(execute('python3', 'tests/health.py', './marrow-arm64').decode().strip())
         print(execute('python3', 'tests/recovery.py', './marrow-arm64').decode().strip())
         print(execute('python3', 'tests/storage.py', './marrow-arm64').decode().strip())
         print(execute('python3', 'tests/persistence.py', './marrow-arm64', '--trace').decode().strip())
@@ -123,6 +125,11 @@ def fleet(tmp, arm, x86):
 
     def nodes():
         return {row['member']['alias']: row for row in json.loads(cli('nodes', '--json'))['nodes']}
+
+    def health(ok=True):
+        report = json.loads(cli('health', '--json', ok=ok))
+        assert report['version'] == 1 and report['inventory'] == 'ok'
+        return {row['alias']: row for row in report['nodes']}
 
     def wait(task, code=0):
         output = cli('attach', task, ok=code == 0)
@@ -242,6 +249,7 @@ def fleet(tmp, arm, x86):
     busy = nodes()['x86']
     assert busy['reason'] == 'full' and busy['offer']['active'] == busy['offer']['ceiling'] == 1
     assert busy['offer']['storage']['reserved_bytes'] == 16 * 1024**2
+    assert health()['x86']['current']['state'] == 'full'
     assert plan('--require', 'linux', *inputs)['selected']['alias'] == 'arm'
     cli('cancel', running, where=owner)
     cli('attach', running, ok=False, where=owner)
@@ -268,6 +276,9 @@ def fleet(tmp, arm, x86):
     print('POLICY locality -> warm arm; spread -> idle x86; drain -> x86; leave preserves receipt routing')
 
     run('container', 'stop', x86)
+    down = health(ok=False)
+    assert down['x86']['current']['state'] == 'offline' and down['x86']['last']['state'] == 'ready'
+    assert down['arm']['current']['state'] == down['mac']['current']['state'] == 'ready'
     assert nodes()['x86']['reason'] == 'unavailable'
     assert observation(cold)['state'] == 'offline'
     assert schedule(*cold_args) == cold
@@ -280,6 +291,8 @@ def fleet(tmp, arm, x86):
     print('KEY original ID returned live and from isolated restore while destination offline')
     assert plan('--require', 'linux', *inputs)['selected']['alias'] == 'arm'
     run('container', 'start', x86)
+    back = health()['x86']
+    assert back['last']['state'] == 'unavailable' and back['current']['state'] == 'ready'
     restarted = nodes()['x86']
     assert restarted['reason'] == 'eligible' and restarted['slots'] == 1
     assert restarted['offer']['storage']['reserved_bytes'] == 0
@@ -288,14 +301,20 @@ def fleet(tmp, arm, x86):
     assert decision(cold) == receipt
     run('container', 'exec', x86, 'mv', '/root/.marrow/node-id-v1', '/root/retired-id')
     assert observation(cold)['issues'] == ['invalid_identity']
+    assert health(ok=False)['x86']['current']['issue'] == 'invalid_identity'
+    assert nodes()['x86']['reason'] == 'unavailable'
+    cli('inspect', cold, ok=False)
+    assert plan('--require', 'linux,x86_64', '--', 'uname', ok=False)['selected'] is None
     run('container', 'exec', x86, 'test', '!', '-e', '/root/.marrow/node-id-v1')
-    assert nodes()['x86']['reason'] == 'identity changed'
+    # Only deliberate enrollment from a fresh controller may create a replacement ID.
+    cli('join', 'new', 'container:' + x86, where=tmp / 'replacement')
+    assert health(ok=False)['x86']['current']['state'] == 'replaced'
     assert observation(cold)['issues'] == ['identity_mismatch']
     cli('inspect', cold, ok=False)
     assert plan('--require', 'linux,x86_64', '--', 'uname', ok=False)['selected'] is None
     # Even a matching controller cut is not evidence of a live worker's identity.
     cli('verify-backup', archive)
-    print('FAILURE stopped node excluded; restart recovered; replacement fenced; controller cut unchanged')
+    print('HEALTH stop and restart distinguished from saved probes; missing ID untouched; explicit replacement fenced')
     local = schedule('--require', 'macos', '--input', source, '--', 'wc', '-c', 'payload.bin')
     assert b'1048576' in wait(local)
     assert decision(local)['plan']['selected']['alias'] == 'mac'

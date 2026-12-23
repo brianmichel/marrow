@@ -79,6 +79,34 @@ Upgrade workers before controllers.
 - An **unconfirmed** dispatch might have started. Inspect the ID before retrying.
   A new submission can repeat side effects.
 
+### Check fleet health
+
+```sh
+./marrow health           # compare live checks with the last saved inventory
+./marrow health --json    # version 1, including on exit 2
+```
+
+`health` contacts each registered member once, including drained nodes. It
+never updates the dashboard snapshot, enrolls a worker or starts a task.
+Upgrade workers first: an older worker rejecting the pinned probe can look
+`offline`. Use `nodes` to save a new observation.
+
+Read `nodes[].current.state` and `issue` first. `ready`, `drained`, `full`
+and `storage_limit` describe capacity for an empty managed task, not a
+reservation. `offline` means no usable connection, `replaced` means a
+different node ID, and `unhealthy` means unusable identity, inventory or
+reply evidence. Check the worker and transport; none proves a task failed.
+`drained` is also a separate policy flag, even offline.
+
+`current.observed_ms` is when this check finished, in controller Unix
+milliseconds. `last` is the previous **saved** observation from `nodes`,
+`plan` or a fresh `schedule`, or null. It is never used to fill missing load.
+Exit **0** means at least one ready and no reported faults. **2** means
+no ready nodes, a failed check or damaged saved inventory; keep the report.
+**1** means command or controller error. See the [JSON contract and limits](docs/specifications/fleet.md#pinned-inventory-and-health).
+Repeat a ten-member failure demo without network access using
+`python3 tests/health.py ./marrow`.
+
 ### Recover a lost response
 
 Choose a unique submission key **before** sending work that must not run twice:
@@ -333,6 +361,7 @@ python3 tests/submissions.py  # concurrent clients and lost responses
 python3 tests/recovery.py     # legacy controller upgrade and isolated replay
 python3 tests/transport.py    # SSH policy, reply limits and concurrent probes; requires two CPUs
 python3 tests/doctor.py       # missing evidence, damaged files and bounded attach
+python3 tests/health.py       # disposable mixed fleet, pinned probes and partial failures
 python3 tests/admission.py    # worker limits and stale starts; requires at least two CPUs
 python3 tests/persistence.py  # isolated file-size limit; Linux sync faults run in fleet --build
 python3 tests/storage.py      # bounded output, partial writes and concurrent attempt/object admission

@@ -9,6 +9,7 @@ Marrow · task execution
   marrow capacity [N|auto]         Read or set the local managed slot ceiling
   marrow storage                   Show local attempt admission budget in bytes (JSON)
   marrow join ALIAS TARGET [--slots N]   Register local, ssh:ALIAS or container:NAME
+  marrow health [--json]           Check live fleet health against saved observations
   marrow nodes [--json]            Refresh fleet capabilities and load
   marrow drain|resume|leave ALIAS   Change placement eligibility
   marrow plan [OPTIONS] -- PROGRAM [ARGS...]       Explain without launching
@@ -185,6 +186,7 @@ priv fn cli(args: Vec<str>, direct: bool = false) -> u8
         backup(root_dir(false)?, args[1], verb == "backup")?
         return 0
     }
+    if verb == "health" { return health(root_dir(false)?, args)? }
     let root = root_dir(verb != "doctor")?
     if verb == "doctor" { doctor(root, args)?; return 0 }
     if verb == "capacity" { capacity(root, args)?; return 0 }
@@ -279,7 +281,7 @@ pub fn main() -> u8 {
         try {
             if args.len() == 1 && args[0] == "__fleet" {
                 let req = receive_json<FleetRequest>(MAX_EXCHANGE)?
-                let reply = worker(root_dir(req.op != "diagnose")?, req, std.os.cpu_count())?
+                let reply = worker(req, std.os.cpu_count())?
                 std.sys.Stdio.write_out(std.json.encode(reply))?
                 0
             } else if args.len() == 1 && args[0] == "__request" { cli(receive_request()?, true)? }

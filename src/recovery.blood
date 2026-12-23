@@ -113,10 +113,8 @@ priv fn record_names(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.
 }
 
 priv fn controller_image(root: str) -> ControllerImage needs { std.sys.Fs } fails { std.sys.IoError } {
-    let fd = std.sys.Fs.open("$root/fleet.lock", .ReadNonBlockNoFollow)?
+    let fd = existing_shared_lock("$root/fleet.lock")?
     defer std.sys.Fs.close(move fd)?
-    if std.sys.Fs.stat_fd(fd)?.kind != .File { fail std.sys.io(.Invalid, "fleet.lock") }
-    std.sys.Fs.lock(fd, .Shared)?
     let left = MAX_BLOB
     let image = ControllerImage { version: 1, roster: source_record<Roster>("$root/fleet.json", mut left)?, placements: [], submissions: [] }
     let local = if std.sys.Fs.exists("$root/node-id-v1")? { read_identity(root)? } else { "" }

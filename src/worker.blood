@@ -21,6 +21,7 @@ priv struct FleetRequest {
 @derive(std.Json)
 priv struct FleetReply {
     pub version: u8,
+    pub issue: str = "",
     pub dispatch: str = "",
     pub offer: Option<Offer> = .None,
     pub observation: Option<Observation> = .None,
@@ -36,13 +37,25 @@ priv fn random_tag() -> str needs { std.sys.Random } fails { std.sys.IoError } {
     std.enc.hex_str(bytes)
 }
 
-priv fn node_identity(root: str) -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+priv fn enrollment_probe(req: FleetRequest) -> bool {
+    req.op == "probe" && (req.version == 1 || req.version == 3)
+}
+
+priv fn enroll_identity(root: str) -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
     let path = "$root/node-id-v1"
     sync_path("$root/..")?
     std.sys.Fs.with_lock("$root/node-id.lock", .Exclusive) {
         if std.sys.Fs.exists(path)? { sync_record(path)? }
         else { persist(path, random_tag()?)? }
     }?
+    read_identity(root)?
+}
+
+priv fn node_identity(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    sync_path("$root/..")?
+    let fd = existing_shared_lock("$root/node-id.lock")?
+    defer std.sys.Fs.close(move fd)?
+    sync_record("$root/node-id-v1")?
     read_identity(root)?
 }
 
@@ -155,7 +168,7 @@ priv fn valid_request(req: FleetRequest) -> bool {
     let tagged = lowercase_hex(req.dispatch, 48)
     let untagged = req.dispatch.is_empty()
     let supported = match (req.op) {
-        "probe" => (req.version == 1 || req.version == 3) && untagged,
+        "probe" => (enrollment_probe(req) || req.version == 5) && untagged,
         "start" => (req.version == 1 && untagged) || ((req.version == 2 || req.version == 3) && tagged),
         "store" => req.version == 1 && untagged,
         "fetch" => (req.version == 1 && untagged) || (req.version == 2 && tagged),
@@ -164,8 +177,9 @@ priv fn valid_request(req: FleetRequest) -> bool {
         _ => false,
     }
     if !supported || !valid_workspace(req.workspace) { return false }
-    if req.op == "probe" {
-        if !req.identity.is_empty() || req.args.len() > 1 { return false }
+    if req.op == "probe" && req.args.len() > 1 { return false }
+    if enrollment_probe(req) {
+        if !req.identity.is_empty() { return false }
     } else if !lowercase_hex(req.identity, 48) { return false }
     if req.op == "probe" || req.op == "store" {
         if !req.id.is_empty() { return false }
@@ -192,18 +206,38 @@ priv fn valid_request(req: FleetRequest) -> bool {
     req.file is .None && req.data.is_empty()
 }
 
-priv fn worker(root: str, req: FleetRequest, cpus: u64) -> FleetReply
+priv fn pinned_probe(req: FleetRequest, cpus: u64) -> FleetReply needs { std.sys.Fs, std.sys.Env } {
+    let root = root_dir(false) catch {
+        std.sys.IoError { .. } => return FleetReply { version: 1, issue: "invalid_identity" },
+    }
+    let identity = node_identity(root) catch {
+        std.sys.IoError { .. } => return FleetReply { version: 1, issue: "invalid_identity" },
+    }
+    if identity != req.identity { return FleetReply { version: 1, issue: "identity_mismatch" } }
+    try {
+        let fd = existing_shared_lock("$root/admission.lock")?
+        defer std.sys.Fs.close(move fd)?
+        FleetReply { version: 1, offer: .Some(inspect_node(root, identity, req, cpus)?) }
+    } catch {
+        std.sys.IoError { .. } => FleetReply { version: 1, issue: "invalid_inventory" },
+    }
+}
+
+priv fn worker(req: FleetRequest, cpus: u64) -> FleetReply
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
     if !valid_request(req) { fail std.sys.io(.Invalid, "invalid fleet request") }
+    if req.op == "probe" && req.version == 5 { return pinned_probe(req, cpus) }
+    let root = root_dir(enrollment_probe(req))?
     if req.op == "diagnose" {
         return FleetReply { version: 1, id: req.id.clone(), observation: .Some(diagnose_attempt(root, req.id, .Some(req.clone()))) }
     }
-    let identity = node_identity(root)?
-    if req.op == "probe" {
+    if enrollment_probe(req) {
+        let identity = enroll_identity(root)?
         return std.sys.Fs.with_lock("$root/admission.lock", .Shared) {
             FleetReply { version: 1, offer: .Some(inspect_node(root, identity, req, cpus)?) }
         }?
     }
+    let identity = node_identity(root)?
     if req.identity != identity { fail std.sys.io(.Denied, "target identity changed") }
     if req.op == "store" {
         let .Some(file) = req.file else { fail std.sys.io(.Invalid, "missing artifact metadata") }
@@ -246,7 +280,11 @@ priv fn worker(root: str, req: FleetRequest, cpus: u64) -> FleetReply
 }
 
 priv fn valid_reply(req: FleetRequest, reply: FleetReply) -> bool {
-    if reply.version != 1 || (reply.offer is .Some(_)) != (req.op == "probe") ||
+    if !reply.issue.is_empty() {
+        if req.op != "probe" || req.version != 5 || !(reply.issue == "invalid_identity" ||
+            reply.issue == "identity_mismatch" || reply.issue == "invalid_inventory") { return false }
+    }
+    if reply.version != 1 || (reply.offer is .Some(_)) != (req.op == "probe" && reply.issue.is_empty()) ||
         (reply.observation is .Some(_)) != (req.op == "diagnose") ||
         (reply.file is .Some(_)) != (req.op == "store" || req.op == "fetch") ||
         (req.op != "fetch" && !reply.data.is_empty()) { return false }

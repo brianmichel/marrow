@@ -3,7 +3,7 @@ namespace marrow
 @derive(std.Json)
 priv struct Roster {
     pub version: u8 = 1,
-    pub members: Vec<Member> = [],
+    pub members: Vec<Member>,
 }
 
 @derive(std.Json)
@@ -15,17 +15,17 @@ priv struct Inventory {
 
 priv fn roster(root: str) -> Roster needs { std.sys.Fs } fails { std.sys.IoError } {
     let path = "$root/fleet.json"
-    if !std.sys.Fs.exists(path)? { return Roster {} }
+    if !std.sys.Fs.exists(path)? { return Roster { members: [] } }
     let state = read_json<Roster>(path)?
     if state.version != 1 { fail std.sys.io(.Invalid, path) }
     state
 }
 
-priv fn valid_offer(offer: Offer, work: Workspace) -> bool {
+priv fn valid_offer_shape(offer: Offer) -> bool {
     if offer.storage is .Some(s) && s != storage_report(s.charged_bytes, s.reserved_bytes) { return false }
     if !lowercase_hex(offer.identity, 48) || offer.cpus == 0 || offer.cpus > MAX_SLOTS || offer.ceiling > MAX_SLOTS ||
         offer.host.trim().is_empty() || offer.host.len() > 255 || cells(offer.host, 255) != offer.host ||
-        offer.capabilities.len() > 44 || offer.hits.len() > work.inputs.len() { return false }
+        offer.capabilities.len() > 44 || offer.hits.len() > 16 { return false }
     let seen: Vec<str> = []
     let platform = false
     let arch = false
@@ -41,38 +41,64 @@ priv fn valid_offer(offer: Offer, work: Workspace) -> bool {
         seen.push(cap.clone())
     }
     if !platform || !arch { return false }
-    let inputs: Vec<str> = []
-    for file in work.inputs { inputs.push(file.digest.clone()) }
     for hit in offer.hits {
-        if !inputs.contains(hit) || seen.contains(hit) { return false }
+        if !lowercase_hex(hit, 64) || seen.contains(hit) { return false }
         seen.push(hit.clone())
     }
     true
 }
 
-priv fn probe(target: str, request: FleetRequest) -> Offer needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
-    let reply = exchange(target, request)?
-    let .Some(offer) = reply.offer else { fail std.sys.io(.Invalid, "invalid probe response") }
-    if !valid_offer(offer, request.workspace) { fail std.sys.io(.Invalid, "invalid probe offer") }
-    offer.clone()
+priv fn valid_offer(offer: Offer, work: Workspace) -> bool {
+    if !valid_offer_shape(offer) { return false }
+    let inputs: Vec<str> = []
+    for file in work.inputs { inputs.push(file.digest.clone()) }
+    for hit in offer.hits { if !inputs.contains(hit) { return false } }
+    true
 }
 
-priv fn observe_member(member: Member, request: FleetRequest) -> Candidate needs { std.sys.Process, std.sys.Clock } {
-    let offer = probe(member.target, request) catch {
-        std.sys.IoError { .. } => return Candidate { member: member.clone(), reason: "unavailable" },
+priv fn probe(target: str, request: FleetRequest) -> FleetReply needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let reply = exchange(target, request)?
+    if reply.offer is .Some(offer) {
+        if !valid_offer(offer, request.workspace) || (request.args.is_empty() && !offer.executable) ||
+            (request.version == 5 && offer.storage is .None) { fail std.sys.io(.Invalid, "invalid probe offer") }
+        if request.version == 5 && offer.identity != request.identity {
+            return FleetReply { version: 1, issue: "identity_mismatch" }
+        }
     }
-    evaluate(member, offer, request.requirements, request.workspace)
+    reply
+}
+
+priv struct ProbeResult {
+    priv candidate: Candidate,
+    priv issue: str = "",
+    priv observed_ms: i64,
+}
+
+priv fn poll_members(state: Roster, request: FleetRequest) -> Vec<ProbeResult>
+    needs { std.tasks.Tasks, std.sys.Process, std.sys.Clock } {
+    // Bound open transports independently of CPU count. Results stay in roster order.
+    let probes = std.sync.Semaphore.new(8)
+    std.tasks.par_map_dynamic(state.members, 1) { member =>
+        probes.acquire(1)
+        defer probes.release(1)
+        let pinned = request.clone()
+        pinned.version = 5
+        pinned.identity = member.identity.clone()
+        let reply = probe(member.target, pinned) catch {
+            std.sys.IoError { kind: .Invalid, .. } => FleetReply { version: 1, issue: "invalid_exchange" },
+            std.sys.IoError { .. } => FleetReply { version: 1, issue: "transport_unavailable" },
+        }
+        let candidate = if reply.offer is .Some(offer) {
+            evaluate(member, offer, request.requirements, request.workspace)
+        } else { Candidate { member: member.clone(), reason: "unavailable" } }
+        ProbeResult { candidate: move candidate, issue: move reply.issue, observed_ms: std.sys.Clock.wall().ns / 1000000 }
+    }
 }
 
 priv fn inventory(root: str, state: Roster, request: FleetRequest) -> Inventory
     needs { std.tasks.Tasks, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    // Bound open transports independently of CPU count. Results stay in roster order.
-    let probes = std.sync.Semaphore.new(8)
-    let nodes = std.tasks.par_map_dynamic(state.members, 1) { member =>
-        probes.acquire(1)
-        defer probes.release(1)
-        observe_member(member, request)
-    }
+    let nodes: Vec<Candidate> = []
+    for result in poll_members(state, request) { nodes.push(result.candidate.clone()) }
     let result = Inventory { observed_ms: std.sys.Clock.wall().ns / 1000000, nodes: move nodes }
     std.sys.Fs.write_atomic("$root/inventory.json", std.json.encode(result))?
     result
@@ -108,9 +134,15 @@ priv fn edit_members(root: str, args: Vec<str>)
             fail std.sys.io(.Invalid, "join ALIAS TARGET [--slots N]")
         }
         let limit = if args.len() == 5 { slot_count(args[4])? } else { 0 }
-        let offer = probe(args[2], FleetRequest { version: 3, op: "probe" })?
         for m in state.members {
-            if m.alias == alias || m.target == args[2] || m.identity == offer.identity {
+            if m.alias == alias || m.target == args[2] {
+                fail std.sys.io(.Exists, "already registered as ${m.alias}; leave before rebinding")
+            }
+        }
+        let reply = probe(args[2], FleetRequest { version: 3, op: "probe" })?
+        let .Some(offer) = reply.offer else { fail std.sys.io(.Invalid, "invalid probe response") }
+        for m in state.members {
+            if m.identity == offer.identity {
                 fail std.sys.io(.Exists, "already registered as ${m.alias}; leave before rebinding")
             }
         }

@@ -56,6 +56,8 @@ if mode == 'hit': reply['offer']['hits'] = ['a' * 64]
 if mode == 'cap': reply['offer']['capabilities'].append('tool:../bad')
 if mode == 'executable': del reply['offer']['executable']
 if mode == 'storage': reply['offer']['storage']['remaining_bytes'] += 1
+if mode == 'no-storage': del reply['offer']['storage']
+if mode == 'mixed-issue': reply['issue'] = 'invalid_identity'
 if mode == 'storage-version': reply['offer']['storage']['version'] = 2
 if mode == 'issue': reply['observation']['issues'] = ['private-fixture']
 if mode == 'foreign': reply['observation']['issues'] = ['missing_input:private-fixture']
@@ -115,6 +117,15 @@ def check(binary, home):
         assert not (home / 'fleet.json').exists()
     cli(*join, mode='exact')
     print('PROBE reply boundary, closed-pipe stall, invalid metadata and UTF-8, noisy stderr never enrolled')
+
+    for mode in ('version', 'mixed-issue', 'no-storage', 'cap', 'storage', 'utf8', 'over', 'reject', 'hang'):
+        start = time.monotonic()
+        row, = json.loads(cli('health', '--json', mode=mode, code=2))['nodes']
+        if mode == 'hang': assert 9.5 <= time.monotonic() - start < 14
+        state = 'offline' if mode in ('hang', 'reject') else 'unhealthy'
+        assert row['current']['state'] == state and row['current']['slots'] is None and row['last'] is None
+    assert not (home / 'inventory.json').exists()
+    print('HEALTH unusable exchanges withheld load; stalled and rejected transports offline')
 
     command = ('schedule', '--key', 'lost', '--', 'true', 'private-fixture')
     cli(*command, mode='lost', code=1)

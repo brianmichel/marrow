@@ -1,0 +1,127 @@
+namespace marrow
+
+@derive(std.Json)
+priv struct HealthSample {
+    pub observed_ms: i64,
+    pub state: str,
+    pub issue: str = "",
+    pub active: Option<u64> = .None,
+    pub slots: Option<u64> = .None,
+}
+
+@derive(std.Json)
+priv struct NodeHealth {
+    pub alias: str,
+    pub drained: bool,
+    pub current: HealthSample,
+    pub last: Option<HealthSample> = .None,
+}
+
+@derive(std.Json)
+priv struct FleetHealth {
+    pub version: u8 = 1,
+    pub inventory: str = "absent",
+    pub ready: u64 = 0,
+    pub nodes: Vec<NodeHealth> = [],
+}
+
+priv fn health_sample(row: Candidate, observed_ms: i64, issue: str) -> HealthSample {
+    if issue == "identity_mismatch" || row.reason == "identity changed" {
+        return HealthSample { observed_ms, state: "replaced", issue: "identity_mismatch" }
+    }
+    if !issue.is_empty() {
+        let state = if issue == "transport_unavailable" { "offline" } else { "unhealthy" }
+        return HealthSample { observed_ms, state: move state, issue: issue.clone() }
+    }
+    let .Some(offer) = row.offer else { return HealthSample { observed_ms, state: "unavailable" } }
+    let state = if row.reason == "eligible" { "ready" } else { row.reason.clone() }
+    HealthSample { observed_ms, state: move state, active: .Some(offer.active), slots: .Some(row.slots) }
+}
+
+priv fn last_sample(saved: Inventory, member: Member) -> Option<HealthSample> {
+    for row in saved.nodes {
+        let old = row.member
+        if old.alias != member.alias || old.target != member.target || old.identity != member.identity { continue }
+        if row.offer is .Some(offer) {
+            // A plan's program and inputs are not requirements for a health check.
+            let basic = offer.clone()
+            basic.executable = true
+            return .Some(health_sample(evaluate(old, basic, [], Workspace {}), saved.observed_ms, ""))
+        }
+        return .Some(health_sample(row, saved.observed_ms, ""))
+    }
+    .None
+}
+
+priv fn health_exit(report: FleetHealth) -> u8 {
+    if report.ready == 0 || report.inventory == "invalid" { return 2 }
+    for node in report.nodes { if !node.current.issue.is_empty() { return 2 } }
+    0
+}
+
+priv fn health_inventory(path: str) -> Inventory needs { std.sys.Fs } fails { std.sys.IoError } {
+    let left = MAX_BLOB
+    let saved = source_record<Inventory>(path, mut left)?
+    // The human view converts persisted milliseconds back to signed nanoseconds.
+    if saved.version != 1 || saved.observed_ms <= 0 || saved.observed_ms > 9223372036854 { fail std.sys.io(.Invalid, path) }
+    let members: Vec<Member> = []
+    for row in saved.nodes {
+        members.push(row.member.clone())
+        if row.offer is .Some(offer) {
+            if !valid_offer_shape(offer) || row.slots != evaluate(row.member, offer, [], Workspace {}).slots {
+                fail std.sys.io(.Invalid, path)
+            }
+        } else if row != (Candidate { member: row.member.clone(), reason: "unavailable" }) { fail std.sys.io(.Invalid, path) }
+    }
+    if !valid_grants(members) { fail std.sys.io(.Invalid, path) }
+    saved
+}
+
+priv fn check_fleet(root: str) -> FleetHealth
+    needs { std.tasks.Tasks, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let report = FleetHealth {}
+    let path = "$root/fleet.json"
+    if !std.sys.Fs.exists(path)? { return report }
+    let fd = existing_shared_lock("$root/fleet.lock")?
+    defer std.sys.Fs.close(move fd)?
+    let left = MAX_BLOB
+    let state = source_record<Roster>(path, mut left)?
+    if state.version != 1 || !valid_grants(state.members) { fail std.sys.io(.Invalid, path) }
+    let saved = try health_inventory("$root/inventory.json")
+    report.inventory = match (saved) {
+        .Ok(_) => "ok",
+        .Err(std.sys.IoError { kind: .NotFound, .. }) => "absent",
+        .Err(_) => "invalid",
+    }
+    for result in poll_members(state, FleetRequest { version: 5, op: "probe" }) {
+        let member = result.candidate.member
+        let current = health_sample(result.candidate, result.observed_ms, result.issue)
+        if current.state == "ready" { report.ready += 1 }
+        let last: Option<HealthSample> = if saved is .Ok(inv) { last_sample(inv, member) } else { .None }
+        report.nodes.push(NodeHealth { alias: member.alias.clone(), drained: member.drained, current: move current, last: move last })
+    }
+    report
+}
+
+priv fn sample_text(sample: HealthSample) -> str {
+    let at = std.time.format_rfc3339(std.time.Timestamp { ns: sample.observed_ms * 1000000 })
+    let load = if sample.active is .Some(active) && sample.slots is .Some(slots) { " $active/$slots" } else { "" }
+    let detail = if sample.issue.is_empty() { "" } else { " (${sample.issue})" }
+    "${sample.state}$load$detail at $at"
+}
+
+priv fn health(root: str, args: Vec<str>) -> u8
+    needs { std.tasks.Tasks, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() != 1 && !(args.len() == 2 && args[1] == "--json") { fail std.sys.io(.Invalid, "health [--json]") }
+    let report = check_fleet(root)?
+    if args.len() == 2 { std.sys.Stdio.write_out("${std.json.encode(report)}\n")? }
+    else {
+        std.sys.Stdio.write_out("${report.ready}/${report.nodes.len()} ready; saved inventory: ${report.inventory}\n")?
+        std.sys.Stdio.write_out("NODE\tDRAINED\tCURRENT\tLAST SAVED\n")?
+        for node in report.nodes {
+            let last = if node.last is .Some(sample) { sample_text(sample) } else { "-" }
+            std.sys.Stdio.write_out("${node.alias}\t${node.drained}\t${sample_text(node.current)}\t$last\n")?
+        }
+    }
+    health_exit(report)
+}

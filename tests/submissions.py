@@ -55,7 +55,9 @@ def check(home):
 import json, os, subprocess, sys
 body = sys.stdin.buffer.read()
 request = json.loads(body)
-if request.get('op') in ('probe', 'start'):
+if request.get('op') == 'probe':
+    assert request['version'] == (5 if request.get('identity') else 3)
+if request.get('op') == 'start':
     assert request['version'] == 3
 mode = os.environ.get('DROP') if request.get('op') == 'start' or request.get('args', [])[:1] == ['cancel'] else None
 if mode in ('before', 'claimed'): sys.exit(1)

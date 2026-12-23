@@ -43,7 +43,7 @@ priv fn receive_json<T: std.Json>(limit: u64) -> T needs { std.os.Libc, std.sys.
     }
 }
 
-priv fn receive_request() -> Vec<str> needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Random } fails { std.sys.IoError } {
+priv fn receive_request() -> Vec<str> needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     let req = receive_json<TargetRequest>(MAX_REQUEST)?
     if !allowed_command(req.args) { fail std.sys.io(.Invalid, "unsupported request") }
     if req.version != 3 && !req.dispatch.is_empty() { fail std.sys.io(.Invalid, "unsupported dispatch") }
@@ -51,7 +51,7 @@ priv fn receive_request() -> Vec<str> needs { std.os.Libc, std.sys.Clock, std.sy
         if req.args.len() != 2 || !lowercase_hex(req.identity, 48) || (req.version == 3 && !lowercase_hex(req.dispatch, 48)) {
             fail std.sys.io(.Invalid, "expected a pinned attempt command")
         }
-        let root = root_dir()?
+        let root = root_dir(false)?
         if req.identity != node_identity(root)? { fail std.sys.io(.Denied, "target identity changed") }
         check_dispatch(root, req.args[1], req.dispatch)?
     } else if req.version != 1 || !req.identity.is_empty() { fail std.sys.io(.Invalid, "unsupported request") }

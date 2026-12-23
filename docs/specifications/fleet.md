@@ -1,4 +1,4 @@
-# Fleet protocols 1–4
+# Fleet protocols 1–5
 
 ## Membership and observations
 
@@ -17,7 +17,7 @@ not a heartbeat or a reservation. The UI may read saved observations only.
 
 ## Concurrent inventory
 
-Under the same controller lock, `nodes`, `plan` and a fresh `schedule` may
+Under the controller lock, `health`, `nodes`, `plan` and a fresh `schedule` may
 probe up to eight roster entries concurrently. This is a per-refresh bound,
 including any SSH algorithm query, not a global quota across controllers.
 Use one independent exchange per member; start its transport budget when
@@ -31,10 +31,64 @@ produces an empty snapshot and no winner.
 Assume trusted transports that can be invoked independently. Replies can
 arrive in any order; load can change during or after a refresh. No atomic
 cross-node snapshot, overall latency bound or promised degree of parallelism.
-A controller interruption may leave probe side effects such as identity
-creation, never permission to start. Only observation overlaps: join, staging,
-binding, start, worker admission and recovery rules are unchanged. No new
-wire or persisted data format.
+Only observation overlaps. No new persisted data format.
+
+### Pinned inventory and health
+
+Use fleet request **v5** `probe` with the registered identity and otherwise
+v3 probe fields for all registered members. Only explicit `join` uses an
+unpinned v3 probe; reject duplicate aliases and endpoints before that call.
+Legacy v1/v3 probes can still initialize state, so upgrade workers first and
+use matching controllers. No probe fallback. Keep v3 starts. Missing homes,
+locks or IDs must not be created by a pinned probe. Read the existing ID under
+its lock, with the usual sync barriers, including for pinned attempt access.
+Compare before inspection. Take the existing shared admission lock for the
+same capability and usage checks as placement. Never repair corrupt evidence.
+
+A v5 probe returns either a v1 reply with one validated offer including
+storage, or just one `issue`: `invalid_identity` (including read or sync
+failure), `identity_mismatch`, or `invalid_inventory` (including admission,
+policy or history errors). No raw worker error or unpinned load. Bad replies
+and failed exchanges withhold the offer. Persist only the existing
+`unavailable` candidate on failure, not a new decision format.
+
+`marrow health [--json]` takes a shared lock on the existing controller,
+validates the roster before contact and reports one current probe per member,
+including drained members. No home or roster means empty. Reject an invalid
+roster or missing lock on a registered fleet. Use the backup reader's 8 MiB
+per-file and 256-member bounds for roster and inventory. Do not write a
+snapshot, enroll, start, reconcile, release capacity or change policy. As
+with diagnosis, assume intact private storage and trusted transports, not
+hostile changes, coordinated corruption or cloned identities.
+
+JSON **version 1**: `version`, `inventory` (`absent`, `ok`, `invalid`),
+`ready` (count), `nodes` (roster order). Each row has `alias`, `drained`
+(current controller policy), `current` and nullable `last`. Both samples
+have `observed_ms` (controller Unix milliseconds), `state`, `issue` (empty
+if none), and nullable `active` and `slots`. Current time is completion of
+that exchange, successful or not. Last is from the **last saved inventory**
+(`nodes`, `plan`, fresh `schedule`), timed at batch completion. Require the
+same alias, target and pin. Reevaluate for an empty managed task using the
+policy at observation, not old program requirements. A saved failure means
+only `unavailable`, not necessarily offline. Absent, unmatched or damaged
+history yields null last, never a replacement for a current result.
+
+- `ready`, `drained`, `full` and `storage_limit` follow placement precedence
+  with no requested program or files. Load is present only on matching,
+  validated offers. Legacy saved offers may lack storage evidence.
+- `offline` / `transport_unavailable` includes timeout, connection failure
+  or an incompatible worker rejecting v5. Silence is not death.
+- `replaced` / `identity_mismatch` means a different ID, not proof of why.
+  `unhealthy` with `invalid_identity`, `invalid_inventory` or `invalid_exchange`
+  indicates unusable evidence, not a diagnosis of permanent corruption.
+  Failures take precedence over drain; the separate policy bit remains visible.
+
+Exit 0 with at least one ready node and no offline, replaced or unhealthy
+members or invalid inventory. Exit 2 with the same report on degradation or
+no capacity (including empty). Exit 1 on command/controller error, no usable
+report. Ignore additional JSON fields within v1. Wall clocks can move;
+observations are neither leases nor freshness guarantees. This is not an
+integrity scan, execution result or continuous monitor.
 
 ## Worker-owned admission
 
@@ -60,7 +114,7 @@ free slots. Explicit operator `run` and `demo` (including direct `on`) still
 bypass the check and may push load above the ceiling. This is admission for
 managed attempts in one trusted home, not a process quota or access control.
 
-Use v3 for new probes and tagged starts, so a legacy worker cannot silently
+Use v5 for registered probes and v3 for tagged starts, so a legacy worker cannot silently
 ignore a ceiling, even if downgraded between probe and start. Upgrade workers
 first; never run an old writer against configured state. A v3 start uses the
 v2 dispatch tag and receipt format. Legacy controllers may plan against CPUs
@@ -272,7 +326,7 @@ payload kind. Check offer dimensions, printable host, portable capabilities
 and unique hits drawn from the requested inputs before persisting an offer.
 Only admit known diagnosis issue codes and findings for declared files. Check
 artifact metadata and expected encoded length before decoding, then verify the
-bytes as before. No new persisted format or wire version; matching writers
-already send these fields. This is semantic validation after typed JSON
+bytes as before. For v5 probes validate the [pinned reply](#pinned-inventory-and-health)
+before using any offer. This is semantic validation after typed JSON
 decoding, not canonical JSON, a heap quota, or authentication. Metadata
 including labels, program paths, hostnames and filenames must be non-secret.

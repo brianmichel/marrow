@@ -94,18 +94,38 @@ test "fleet request versions and dispatch tags admit only their operation table"
     let tag = "0123456789abcdef0123456789abcdef0123456789abcdef"
     let ops: Vec<str> = ["probe", "start", "store", "fetch", "confirm", "diagnose", "other"]
     let allowed: Vec<str> = ["1:probe:0", "1:start:0", "1:store:0", "1:fetch:0", "2:start:1", "2:fetch:1",
-        "2:confirm:0", "3:probe:0", "3:start:1", "4:diagnose:0", "4:diagnose:1"]
+        "2:confirm:0", "3:probe:0", "3:start:1", "4:diagnose:0", "4:diagnose:1", "5:probe:0"]
     let tags = ["", tag.clone(), "bad"]
-    for version in 0..6 {
+    for version in 0..7 {
         for op in ops {
             for i in 0..tags.len() {
                 let req = FleetRequest { version: version.to_u8(), op: op.clone(), dispatch: tags[i].clone() }
-                if op != "probe" { req.identity = tag.clone() }
+                if op != "probe" || version == 5 { req.identity = tag.clone() }
                 if op != "probe" && op != "store" { req.id = "1-2" }
                 if op == "start" { req.args = ["true"] }
                 if op == "fetch" { req.name = .Some("file") }
                 if op == "store" { req.file = .Some(Artifact { name: "file", size: 0, digest: fingerprint("") }) }
                 assert valid_request(req) == allowed.contains("$version:$op:$i")
+            }
+        }
+    }
+}
+
+test "only a pinned v5 probe can return a bounded inventory issue instead of an offer" {
+    let tag = "0123456789abcdef0123456789abcdef0123456789abcdef"
+    let offer = Offer { identity: tag.clone(), host: "lab", cpus: 1, capabilities: [], active: 0, executable: true }
+    for version in [1u8, 3, 5] {
+        for pin in ["", "bad", tag.clone()] {
+            let req = FleetRequest { version, op: "probe", identity: pin.clone() }
+            let allowed = if version == 5 { pin == tag } else { pin.is_empty() }
+            assert valid_request(req) == allowed
+            if !allowed { continue }
+            for issue in ["", "invalid_identity", "identity_mismatch", "invalid_inventory", "transport_unavailable", "other"] {
+                let reply = FleetReply { version: 1, issue: issue.clone() }
+                assert valid_reply(req, reply) == (version == 5 && (issue == "invalid_identity" ||
+                    issue == "identity_mismatch" || issue == "invalid_inventory"))
+                reply.offer = .Some(offer.clone())
+                assert valid_reply(req, reply) == issue.is_empty()
             }
         }
     }

@@ -12,7 +12,7 @@ protocol or runtime require rerunning relevant checks.
 | Replicated control | [Authority boundary](adr/0002-fleet-authority.md), [fixed-quorum core and models](#replicated-control-models) | Verify configuration changes and broader message schedules; implement and test durable state, snapshot installation and target fencing before HA claims |
 | Execution and storage | [Verified transfer](specifications/fleet.md), [bounded logs and objects](#bounded-logs-and-objects), [attempt storage admission](#attempt-storage-admission), [dispatch faults](#dispatch-sync-cuts) | Isolation, native free-space checks, enforced workspace limits, retention that preserves live attempts and submission bindings, real volume exhaustion and recovery |
 | Identity and delegation | Pinned node and dispatch IDs, loopback access controls, [bounded lab transport](#control-exchanges) | Reviewed post-quantum authentication and transport, enrollment, revocation and least-authority agent grants; never substitute random tags for authentication |
-| Operations | Local CLI, [diagnosis](#read-only-diagnosis) and [dashboard](specifications/monitor.md) | Fleet health monitoring, clean upgrade/rollback and recovery drills |
+| Operations | Local CLI, [fleet health](#fleet-health), [diagnosis](#read-only-diagnosis) and [dashboard](specifications/monitor.md) | Longer fleet monitoring under load, clean upgrade/rollback and recovery drills |
 | Release and performance | [Local release checks](#local-release-candidates), [bounded CLI and scheduling measurements](evidence/budgets.md), [three-platform fault drill](evidence/soak.md) | Native x86-64 evidence, independent reproducibility, authenticated provenance, sustained fault and load runs against [budgets](architecture.md) |
 
 ## Release review — 2026-12-23
@@ -66,6 +66,7 @@ python3 tests/submissions.py
 python3 tests/recovery.py
 python3 tests/transport.py  # concurrency check requires at least two available CPUs
 python3 tests/doctor.py
+python3 tests/health.py
 python3 tests/admission.py  # requires at least two available CPUs
 python3 tests/persistence.py
 python3 tests/storage.py
@@ -78,6 +79,46 @@ access. Its output identifies the exact binaries tested. Use disposable state;
 never corrupt, stop or replace an operator's nodes to exercise a failure path.
 Do not report skipped gates as passing. Record the platform, workload, failure
 injection, expected result, observed result and remaining limits for each drill.
+
+## Fleet health
+
+2026-12-23, Blood 0.0.19. [Pinned probes and JSON v1](specifications/fleet.md#pinned-inventory-and-health).
+The minimum checks passed, including `python3 -u tests/fleet.py --build`
+(204.6 s). All 43 native tests passed on macOS 27.2.1 ARM64 and Ubuntu
+24.04 ARM64. Linux x86-64 was **translated**.
+
+- The [health table](../src/health_tests.blood) checked 48 combinations of
+  drain, load, storage and six probe outcomes. Only matching offers exposed
+  load. Eight alias/endpoint/pin combinations linked only the exact match to
+  an older sample, retaining its earlier policy. The [wire table](../src/target_tests.blood)
+  checked 147 version/operation/tag cases and separately rejected missing
+  pins, mixed success and failure replies, and unknown issue codes.
+- On both ARM64 platforms `python3 tests/health.py` exercised a local member
+  and nine shim targets. A previous plan with an absent program showed ten
+  basic ready observations. One live check returned exit 2 with one ready,
+  one drained, one full, one offline despite drain, one replaced and five
+  unhealthy (missing ID, corrupt policy, malformed reply, absent home,
+  missing admission lock). One pinned probe per target, no retry. File
+  contents, inodes and mtimes were unchanged. A FIFO, damaged JSON and bad
+  timestamps withheld saved evidence without hiding the live result. Invalid
+  rosters and a missing controller lock blocked contact. [Transport checks](../tests/transport.py)
+  distinguished invalid exchanges from exit failure and a 10-second stall.
+  On Mac a separate check waited on an exclusive fleet lock and refused
+  symlink and 8 MiB + 1 inventory files, FIFO worker locks and 257 members.
+- The [fleet run](../tests/fleet.py) showed the translated worker full,
+  offline after stop with a previously ready sample, and ready on restart
+  despite a saved failure. After removing its ID, health, `nodes`, pinned
+  inspection and planning left the ID absent. Explicit join from a different
+  controller produced a replacement; the original pin still blocked access.
+  Separately on Mac, built `0303de2` from `git archive` and used a disposable
+  transport shim: that worker rejected v5, reported offline even with a valid
+  ID and did not reinitialize a missing ID. A matching worker then reported
+  `invalid_identity`, and ready after restoring the fixture ID.
+
+Point samples, not a heartbeat, atomic snapshot, full integrity audit or
+retry authority. No overall deadline across nodes or controller lock wait,
+hostile-peer coverage, WAN, sustained pressure or native x86-64. Legacy
+unpinned probes can still initialize identity. Production remains on hold.
 
 ## Linux CPU discovery
 

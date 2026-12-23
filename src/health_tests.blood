@@ -1,0 +1,43 @@
+namespace marrow
+
+test "health: only a matching live offer can contribute capacity" {
+    let issues = ["", "transport_unavailable", "identity_mismatch", "invalid_identity", "invalid_inventory", "invalid_exchange"]
+    let failures = ["", "offline", "replaced", "unhealthy", "unhealthy", "unhealthy"]
+    for drained in [false, true] {
+        let member = Member { alias: "lab", identity: "pin", target: "local", limit: 1, drained }
+        for active in 0..2 {
+            for enough in [false, true] {
+                let offer = Offer { identity: "pin", host: "lab", cpus: 2, capabilities: [], active, executable: true,
+                    storage: .Some(storage_report(if enough { 0 } else { ATTEMPT_BUDGET }, 0)) }
+                for i in 0..issues.len() {
+                    let row = if i == 0 { evaluate(member, offer, [], Workspace {}) }
+                        else { Candidate { member: member.clone(), reason: "unavailable" } }
+                    let actual = health_sample(row, 2, issues[i])
+                    let expected = if i > 0 { failures[i].clone() } else if drained { "drained" }
+                        else if active == 1 { "full" } else if !enough { "storage_limit" } else { "ready" }
+                    assert actual.state == expected && actual.issue == issues[i] && actual.observed_ms == 2
+                    if i == 0 { assert actual.active == .Some(active) && actual.slots == .Some(1) }
+                    else { assert actual.active is .None && actual.slots is .None }
+                }
+            }
+        }
+    }
+}
+
+test "health: saved samples require alias, target and identity, not current policy" {
+    let old = Member { alias: "lab", identity: "pin", target: "local", limit: 1 }
+    let offer = Offer { identity: "pin", host: "lab", cpus: 2, capabilities: [], active: 0, executable: false }
+    let saved = Inventory { observed_ms: 1, nodes: [evaluate(old, offer, [], Workspace {})] }
+    for alias in ["lab", "other"] {
+        for target in ["local", "ssh:other"] {
+            for identity in ["pin", "new"] {
+                let member = Member { alias: alias.clone(), target: target.clone(), identity: identity.clone(), drained: true }
+                let last = last_sample(saved, member)
+                assert (last is .Some(_)) == (alias == "lab" && target == "local" && identity == "pin")
+                if last is .Some(sample) {
+                    assert sample.state == "ready" && sample.observed_ms == 1 && sample.slots == .Some(1)
+                }
+            }
+        }
+    }
+}

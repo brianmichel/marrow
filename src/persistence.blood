@@ -28,3 +28,15 @@ priv fn sync_record(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let dir = std.path.parent(path) catch { _ => fail std.sys.io(.Invalid, path) }
     sync_path(dir)?
 }
+
+// Fs.with_lock opens with create, which would repair missing evidence on a read.
+priv fn existing_shared_lock(path: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    try {
+        if std.sys.Fs.stat_fd(fd)?.kind != .File { fail std.sys.io(.Invalid, path) }
+        std.sys.Fs.lock(fd, .Shared)?
+    } catch {
+        e => { std.sys.Fs.close_quiet(move fd); fail e },
+    }
+    move fd
+}

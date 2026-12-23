@@ -221,6 +221,7 @@ def admission(binary, home):
     assert cli('attach', winner, code=130) == 'go'
     assert json.loads(cli('storage'))['reserved_bytes'] == 0
     assert 'storage_limit' in cli('nodes')
+    assert json.loads(cli('health', '--json', code=2))['nodes'][0]['current']['state'] == 'storage_limit'
     os.truncate(pad, boundary - meta - 4096)
     report(charged)
     recovered = cli('schedule', '--', '/bin/echo', 'recovered')

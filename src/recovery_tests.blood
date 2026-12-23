@@ -11,7 +11,7 @@ test "controller restore only replays an exact key and intent on a tagged receip
     // No placement, legacy, unconfirmed, confirmed × absent, matching, dangling binding.
     for cut in 0..4 {
         for link in 0..3 {
-            let image = ControllerImage { version: 1, roster: Roster {}, placements: [], submissions: [] }
+            let image = ControllerImage { version: 1, roster: Roster { members: [] }, placements: [], submissions: [] }
             if cut != 0 {
                 image.placements.push(Receipt { version: if cut == 1 { 1 } else { 2 }, id: "1-1", plan: plan.clone(),
                     dispatch: if cut == 1 { "" } else { pin.clone() }, acknowledged: cut == 3, program: "true", name: .None })
