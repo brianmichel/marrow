@@ -1,0 +1,274 @@
+namespace marrow
+
+// One bit per request. A duplicate can generate both a yes and a later no.
+priv const X_TO_B: u8 = 1
+priv const X_TO_C: u8 = 2
+priv const VOTE_TO_C: u8 = 4
+priv const NEW_TO_A: u8 = 8
+priv const NEW_TO_C: u8 = 16
+
+@derive(Copy, Eq)
+priv enum DeliveryStep { Campaign, Propose, Request(u8), Yes(u8), No(u8), Crash(u8) }
+
+@derive(Copy, Eq, Hash)
+priv struct MailModel {
+    priv voters: Votes = Votes { first: 3, vote_a1: 3, leaders: VOTER_A, x: VOTER_A },
+    priv campaigning: bool = false,
+    priv yes: u8 = 0,
+    priv no: u8 = 0,
+    priv learned: u8 = 0,
+    priv receipts_x: u8 = 0,
+    priv receipts_y: u8 = 0,
+}
+
+@derive(Copy)
+priv struct Interleaving {}
+
+impl verify.Named<DeliveryStep> for Interleaving {
+    fn action_name(_m: Self, step: DeliveryStep) -> str {
+        match (step) {
+            .Campaign => "B campaigns", .Propose => "B proposes", .Crash(id) => "restart $id",
+            .Request(packet) => "request $packet", .Yes(packet) => "yes $packet", .No(packet) => "no $packet",
+        }
+    }
+}
+
+impl verify.Model<MailModel, DeliveryStep> for Interleaving {
+    fn init(_m: Self, mut out: Vec<MailModel>) { out.push(MailModel {}) }
+
+    fn actions(_m: Self, s: MailModel, mut out: Vec<DeliveryStep>) {
+        let sent = X_TO_B | X_TO_C
+        if (s.voters.second & VOTER_B) == 0 { out.push(.Campaign) } else { sent |= VOTE_TO_C }
+        if (s.voters.y | s.voters.barrier) != 0 { sent |= NEW_TO_A | NEW_TO_C }
+        else if (s.voters.leaders & VOTER_B) != 0 { out.push(.Propose) }
+        for packet: u8 in [X_TO_B, X_TO_C, VOTE_TO_C, NEW_TO_A, NEW_TO_C] {
+            if (sent & packet) != 0 { out.push(.Request(packet)) }
+            if (s.yes & packet) != 0 { out.push(.Yes(packet)) }
+            if (s.no & packet) != 0 { out.push(.No(packet)) }
+        }
+        for id: u8 in [VOTER_A, VOTER_B, VOTER_C] { out.push(.Crash(id)) }
+    }
+
+    fn step(_m: Self, s: MailModel, action: DeliveryStep) -> Option<MailModel> {
+        let n = s
+        let v = s.voters
+        match (action) {
+            .Crash(id) => {
+                v.leaders &= ~id
+                if id == VOTER_B { n.campaigning = false }
+            },
+            .Campaign => {
+                n.campaigning = true
+                v.second |= VOTER_B
+                v.vote_b2 |= VOTER_B
+            },
+            .Propose => {
+                if (v.x & VOTER_B) != 0 { v.barrier |= VOTER_B } else { v.y |= VOTER_B }
+            },
+            .Request(packet) => {
+                if packet == X_TO_B || packet == X_TO_C {
+                    let peer = if packet == X_TO_B { VOTER_B } else { VOTER_C }
+                    if (v.second & peer) != 0 { n.no |= packet }
+                    else { v.first |= peer; v.x |= peer; n.yes |= packet }
+                } else if packet == VOTE_TO_C {
+                    v.second |= VOTER_C
+                    let newer = ((v.barrier | v.y) & VOTER_C) != 0
+                    let missing = (v.x & VOTER_C) != 0 && (v.x & VOTER_B) == 0
+                    if newer || missing { n.no |= packet }
+                    else { v.vote_b2 |= VOTER_C; n.yes |= packet }
+                } else {
+                    let peer = if packet == NEW_TO_A { VOTER_A } else { VOTER_C }
+                    v.second |= peer
+                    v.leaders &= ~peer
+                    if v.y != 0 { v.y |= peer; v.x &= ~peer }
+                    else { v.x |= peer; v.barrier |= peer }
+                    n.yes |= packet
+                }
+            },
+            .Yes(packet) => {
+                if packet == VOTE_TO_C {
+                    if n.campaigning { v.leaders |= VOTER_B; n.campaigning = false }
+                } else {
+                    let sender = if packet == X_TO_B || packet == X_TO_C { VOTER_A } else { VOTER_B }
+                    n.learned |= v.leaders & sender
+                }
+            },
+            .No(packet) => {
+                if packet == X_TO_B || packet == X_TO_C { v.second |= VOTER_A; v.leaders &= ~VOTER_A }
+            },
+        }
+        v.first &= ~v.second
+        v.vote_a1 &= v.first
+        n.receipts_x = n.learned & v.leaders & v.x
+        n.receipts_y = n.learned & v.leaders & v.y
+        n.voters = v
+        .Some(n)
+    }
+
+    fn check(_m: Self, s: MailModel, mut broken: Vec<verify.FailureId>) {
+        let v = s.voters
+        // A's first remote copy establishes X even if no reply ever arrives.
+        if (s.yes & (X_TO_B | X_TO_C)) != 0 && (!majority(false, v.x) || v.y != 0) {
+            broken.push(verify.FailureId.invariant("mail", .Custom("overwrote X majority")))
+        }
+        if (s.yes & (NEW_TO_A | NEW_TO_C)) != 0 && !majority(false, v.y) && !majority(false, v.barrier) {
+            broken.push(verify.FailureId.invariant("mail", .Custom("lost term 2 majority")))
+        }
+        if ((s.learned & VOTER_A) != 0 && !majority(false, v.x)) ||
+            ((s.learned & VOTER_B) != 0 && !majority(false, v.y) && !majority(false, v.barrier)) {
+            broken.push(verify.FailureId.invariant("mail", .Custom("unsupported receipt")))
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Envelope { priv packet: u8, priv reply: ControlReply }
+
+priv struct Mailbox {
+    priv cluster: Replicas,
+    priv old: Option<ControlRequest>,
+    priv election: Option<ControlRequest> = .None,
+    priv proposal: Option<ControlRequest> = .None,
+    priv replies: Vec<Envelope> = [],
+}
+
+priv fn delayed_x() -> Mailbox {
+    let cluster = bootstrap(false)
+    replicate(mut cluster, .{ op: .Elect, sender: VOTER_A, term: 1, delivered: VOTER_B })
+    let old = propose(mut cluster.voters[0])
+    Mailbox { cluster: move cluster, old: move old }
+}
+
+priv fn deliver_packet(mut mail: Mailbox, packet: u8) -> bool {
+    let .Some(old) = mail.old else { return false }
+    let result = if packet == X_TO_B { receive_control(mut mail.cluster.voters[1], old) }
+        else if packet == X_TO_C { receive_control(mut mail.cluster.voters[2], old) }
+        else if packet == VOTE_TO_C {
+            let .Some(request) = mail.election else { return false }
+            receive_control(mut mail.cluster.voters[2], request)
+        } else {
+            let .Some(request) = mail.proposal else { return false }
+            let i = if packet == NEW_TO_A { 0u64 } else { 2u64 }
+            receive_control(mut mail.cluster.voters[i], request)
+        }
+    let .Some(reply) = result else { return false }
+    mail.replies.push(.{ packet, reply })
+    true
+}
+
+priv fn deliver_step(mut mail: Mailbox, step: DeliveryStep) -> bool {
+    match (step) {
+        .Campaign => { mail.election = campaign(mut mail.cluster.voters[1], 2); mail.election is .Some(_) },
+        .Propose => { mail.proposal = propose(mut mail.cluster.voters[1]); mail.proposal is .Some(_) },
+        .Crash(id) => {
+            let i = if id == VOTER_A { 0u64 } else if id == VOTER_B { 1u64 } else { 2u64 }
+            crash_replica(mut mail.cluster.voters[i])
+        },
+        .Request(packet) => deliver_packet(mut mail, packet),
+        .Yes(packet) | .No(packet) => {
+            for saved in mail.replies {
+                if saved.packet != packet || saved.reply.accepted != (step is .Yes(_)) { continue }
+                let i = if packet == X_TO_B || packet == X_TO_C { 0u64 } else { 1u64 }
+                receive_control_reply(mut mail.cluster.voters[i], saved.reply)
+                return true
+            }
+            false
+        },
+    }
+}
+
+impl verify.Sut<MailModel, DeliveryStep> for Mailbox {
+    fn reset(mut sut: Self) { sut = delayed_x() }
+    fn apply(mut sut: Self, step: DeliveryStep) fails { verify.Refused } {
+        if !deliver_step(mut sut, step) { fail verify.Refused {} }
+    }
+    fn observe(sut: Self) -> MailModel {
+        let s = MailModel { voters: verify.Sut.observe(sut.cluster), campaigning: sut.cluster.voters[1].role == .Candidate }
+        for saved in sut.replies {
+            if saved.reply.accepted { s.yes |= saved.packet } else { s.no |= saved.packet }
+        }
+        for node in sut.cluster.voters {
+            if node.through != 0 { s.learned |= node.id }
+            match (control_receipt(node)) {
+                .Some(.X) => { s.receipts_x |= node.id },
+                .Some(.Y) => { s.receipts_y |= node.id },
+                .None => {},
+            }
+        }
+        s
+    }
+}
+
+test "delayed vote and append messages across partitions and snapshots agree with the mailbox model" {
+    let model = Interleaving {}
+    let spec = verify.spec<Interleaving, MailModel, DeliveryStep>(model)
+    let found = spec.try_explore(.{ name: "mail" })
+    require_replication_proof(model, found.verdict)
+    let mail = delayed_x()
+    require_replication_proof(model, spec.try_conform(found.space, mut mail, .{ name: "mail" }))
+    assert found.space.states_len() == 1083
+    assert found.space.generated_edges() == 12668
+}
+
+test "regression: a delayed append reply cannot commit after the sender restarts" {
+    // Without the leader check: request 1, restart 1, yes 1.
+    let mail = delayed_x()
+    assert deliver_step(mut mail, .Request(X_TO_B))
+    assert deliver_step(mut mail, .Crash(VOTER_A))
+    assert deliver_step(mut mail, .Yes(X_TO_B))
+    assert mail.cluster.voters[0].through == 0 && control_receipt(mail.cluster.voters[0]) == .None
+    let steps: Vec<DeliveryStep> = [.Campaign, .Request(VOTE_TO_C), .Yes(VOTE_TO_C), .Propose,
+        .Request(NEW_TO_C), .Yes(NEW_TO_C)]
+    for step in steps { assert deliver_step(mut mail, step) }
+    assert control_receipt(mail.cluster.voters[1]) == .Some(.X)
+}
+
+test "two local leaders learn the same binding when the old receipt arrives last" {
+    let mail = delayed_x()
+    let steps: Vec<DeliveryStep> = [.Request(X_TO_B), .Campaign, .Request(VOTE_TO_C), .Yes(VOTE_TO_C),
+        .Propose, .Request(NEW_TO_C)]
+    for step in steps { assert deliver_step(mut mail, step) }
+    assert control_receipt(mail.cluster.voters[0]) == .None && control_receipt(mail.cluster.voters[1]) == .None
+    assert deliver_step(mut mail, .Yes(NEW_TO_C))
+    assert deliver_step(mut mail, .Yes(X_TO_B))
+    assert control_receipt(mail.cluster.voters[0]) == .Some(.X) && mail.cluster.voters[0].through == 1
+    assert control_receipt(mail.cluster.voters[1]) == .Some(.X) && mail.cluster.voters[1].through == 2
+    assert deliver_step(mut mail, .Request(NEW_TO_A))
+    assert deliver_step(mut mail, .Yes(X_TO_B))
+    assert control_receipt(mail.cluster.voters[0]) == .None
+    assert deliver_step(mut mail, .Crash(VOTER_A))
+    assert mail.cluster.voters[0].through == 1 && prefix_of(mail.cluster.voters[0].log) == .FencedX
+}
+
+test "new majority replaces the conflicting minority log even after a crash" {
+    let mail = delayed_x()
+    let steps: Vec<DeliveryStep> = [.Campaign, .Request(VOTE_TO_C), .Yes(VOTE_TO_C), .Propose,
+        .Request(NEW_TO_C), .Yes(NEW_TO_C), .Crash(VOTER_A), .Request(NEW_TO_A), .Request(X_TO_C), .No(X_TO_C)]
+    for step in steps { assert deliver_step(mut mail, step) }
+    assert control_receipt(mail.cluster.voters[1]) == .Some(.Y)
+    for node in mail.cluster.voters { assert prefix_of(node.log) == .Y }
+    assert mail.cluster.voters[0].through == 0 && control_receipt(mail.cluster.voters[0]) == .None
+}
+
+test "only matching peer replies count and a higher term cannot rewrite a known commitment" {
+    let mail = delayed_x()
+    assert deliver_step(mut mail, .Request(X_TO_B))
+    let reply = mail.replies[0].reply
+    let target = Replica { id: TARGET_T }
+    assert campaign(mut target, 1) is .None
+    let .Some(old) = mail.old else { std.test.fail_msg("missing proposal"); return }
+    assert receive_control(mut target, old) is .None
+    assert !receive_control_reply(mut mail.cluster.voters[0], .{ sender: TARGET_T, ..reply })
+    assert !receive_control_reply(mut mail.cluster.voters[0], .{ sender: VOTER_A, ..reply })
+    assert !receive_control_reply(mut mail.cluster.voters[0], .{ recipient: VOTER_C, ..reply })
+    assert !receive_control_reply(mut mail.cluster.voters[0], .{ kind: .Vote, ..reply })
+    assert !receive_control_reply(mut mail.cluster.voters[0], .{ index: 0, ..reply })
+    assert control_receipt(mail.cluster.voters[0]) == .None
+    assert deliver_step(mut mail, .Yes(X_TO_B))
+    assert control_receipt(mail.cluster.voters[0]) == .Some(.X)
+    let conflict = ControlRequest { sender: VOTER_B, term: 2, kind: .Append,
+        entries: [.{ index: 1, term: 2, op: .Bind(.Y) }] }
+    assert receive_control(mut mail.cluster.voters[0], conflict) is .Some(denied) && !denied.accepted
+    let node = mail.cluster.voters[0]
+    assert node.term == 2 && node.role == .Follower && node.through == 1 && prefix_of(node.log) == .X
+}

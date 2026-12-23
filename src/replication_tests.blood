@@ -1,9 +1,6 @@
 namespace marrow
 
 // Fixed identities are bits so a trace names exactly which messages arrived.
-priv const VOTER_A: u8 = 1
-priv const VOTER_B: u8 = 2
-priv const VOTER_C: u8 = 4
 priv const TARGET_T: u8 = 8
 
 @derive(Copy, Eq, Hash)
@@ -20,34 +17,10 @@ priv struct Round {
     priv delivered: u8 = 0,
 }
 
-// Per-voter simulator. No node consults the test observer's committed prefix.
-@derive(Copy)
-priv struct Replica {
-    priv term: u8 = 0,
-    priv vote: u8 = 0,
-    priv log: Prefix = .Empty,
-    priv leader: bool = false,
-}
-
-priv fn notice_term(mut node: Replica, term: u8) {
-    if term > node.term {
-        node.term = term
-        node.vote = 0
-        node.leader = false
-    }
-}
-
-// Rank by (last term, length): (0, 0), (1, 1), (2, 1), (2, 2).
-priv fn log_rank(log: Prefix) -> u8 {
-    match (log) { .Empty => 0, .X => 1, .Y => 2, .FencedX => 3 }
-}
-
-priv fn request_vote(mut node: Replica, term: u8, sender: u8, log: Prefix) -> bool {
-    notice_term(mut node, term)
-    if term != node.term || (node.vote != 0 && node.vote != sender) { return false }
-    if log_rank(log) < log_rank(node.log) { return false }
-    node.vote = sender
-    true
+priv fn prefix_of(log: Vec<ControlEntry>) -> Prefix {
+    if log.is_empty() { return .Empty }
+    if log.len() == 2 { return .FencedX }
+    if log[0].op == .Bind(.X) { .X } else { .Y }
 }
 
 priv struct Replicas {
@@ -57,51 +30,47 @@ priv struct Replicas {
 }
 
 priv fn bootstrap(solo: bool) -> Replicas {
-    let voters: Vec<Replica> = [Replica {}]
-    if !solo { voters.push(Replica {}); voters.push(Replica {}) }
+    let voters: Vec<Replica> = [Replica { id: VOTER_A, solo }]
+    if !solo { voters.push(.{ id: VOTER_B }); voters.push(.{ id: VOTER_C }) }
     Replicas { voters: move voters }
 }
 
+priv fn crash_replica(mut node: Replica) -> bool {
+    let .Some(image) = snapshot_replica(node) else { return false }
+    let .Some(restored) = restore_replica(node.id, node.solo, image) else { return false }
+    if restored.role != .Follower || restored.through != node.through || restored.log != node.log ||
+        restored.term != node.term || restored.vote != node.vote { return false }
+    node = move restored
+    true
+}
+
+// Round adapter: positive replies arrive before higher-term refusals.
 priv fn replicate(mut cluster: Replicas, r: Round) {
     cluster.certified = false
     let index = if r.sender == VOTER_A { 0u64 } else if r.sender == VOTER_B { 1u64 }
         else if r.sender == VOTER_C { 2u64 } else { return }
     if index >= cluster.voters.len() { return }
-    let source = cluster.voters[index]
-    match (r.op) {
-        .Restart => { cluster.voters[index].leader = false; return },
-        .Elect => {
-            if source.term >= r.term { return }
-            notice_term(mut source, r.term)
-            source.vote = r.sender
-        },
+    let .Some(request) = match (r.op) {
+        .Restart => { assert crash_replica(mut cluster.voters[index]); return },
+        .Elect => campaign(mut cluster.voters[index], r.term),
         .Append => {
-            if !source.leader || source.term != r.term { return }
-            if source.log == .Empty { source.log = if r.term == 1 { .X } else { .Y } }
-            else if r.term == 2 && source.log == .X { source.log = .FencedX }
+            if cluster.voters[index].term != r.term { return }
+            propose(mut cluster.voters[index])
         },
-    }
-    let replies = 1u64
-    let newest = source.term
+    } else { return }
+    let certified = cluster.voters.len() == 1
+    let refusals: Vec<ControlReply> = []
     for i in 0..cluster.voters.len() {
         if i == index || (r.delivered & (1u8 << i.to_u8())) == 0 { continue }
-        let peer = cluster.voters[i]
-        if peer.term > newest { newest = peer.term }
-        if r.op == .Elect {
-            if request_vote(mut peer, r.term, r.sender, source.log) { replies += 1 }
-        } else if peer.term <= r.term {
-            notice_term(mut peer, r.term)
-            peer.log = source.log
-            replies += 1
-        }
-        cluster.voters[i] = peer
+        let .Some(reply) = receive_control(mut cluster.voters[i], request) else { continue }
+        if !reply.accepted { refusals.push(reply) }
+        else if receive_control_reply(mut cluster.voters[index], reply) { certified = true }
     }
-    if replies * 2 > cluster.voters.len() {
-        if r.op == .Elect { source.leader = true }
-        else { cluster.committed = source.log; cluster.certified = true }
+    if certified && r.op == .Append {
+        cluster.certified = true
+        cluster.committed = prefix_of(cluster.voters[index].log)
     }
-    notice_term(mut source, newest)
-    cluster.voters[index] = source
+    for reply in refusals { receive_control_reply(mut cluster.voters[index], reply) }
 }
 
 // Independent set model. Each column is the set of voters with that fact.
@@ -186,9 +155,9 @@ priv fn quorum_step(solo: bool, s: Votes, r: Round) -> Votes {
 }
 
 impl verify.Named<Round> for QuorumModel {
-    fn action_name(_m: Self, r: Round) -> str {
+    fn action_name(m: Self, r: Round) -> str {
         let op = match (r.op) { .Elect => "elect", .Append => "append", .Restart => "restart" }
-        "$op sender=${r.sender} term=${r.term} peers=${r.delivered}"
+        "solo=${m.solo} $op sender=${r.sender} term=${r.term} peers=${r.delivered}"
     }
 }
 
@@ -245,18 +214,19 @@ impl verify.Sut<Votes, Round> for Replicas {
                 if node.vote == VOTER_A { s.vote_a2 |= bit }
                 if node.vote == VOTER_B { s.vote_b2 |= bit }
             }
-            if node.leader { s.leaders |= bit }
-            if node.log == .X || node.log == .FencedX { s.x |= bit }
-            if node.log == .FencedX { s.barrier |= bit }
-            if node.log == .Y { s.y |= bit }
+            if node.role == .Leader { s.leaders |= bit }
+            let prefix = prefix_of(node.log)
+            if prefix == .X || prefix == .FencedX { s.x |= bit }
+            if prefix == .FencedX { s.barrier |= bit }
+            if prefix == .Y { s.y |= bit }
         }
         s
     }
 }
 
-priv fn require_quorum_proof(model: QuorumModel, proof: verify.Proof<Round>) needs { std.test.Asserts } {
+priv fn require_replication_proof<M: verify.Named<A>, A>(model: M, proof: verify.Proof<A>) needs { std.test.Asserts } {
     if proof is .Violated { witness, detail, .. } {
-        let trace = "solo=${model.solo}: $detail"
+        let trace = detail.clone()
         match (witness) {
             .Trace { steps, .. } | .Edge { steps, .. } => {
                 for r in steps { trace.push("\n${verify.Named.action_name(model, r)}") }
@@ -273,12 +243,12 @@ test "one and three voters: partitioned elections and commits agree with a quoru
         let model = QuorumModel { solo }
         let spec = verify.spec<QuorumModel, Votes, Round>(model)
         let found = spec.try_explore(.{ name: "replication" })
-        require_quorum_proof(model, found.verdict)
+        require_replication_proof(model, found.verdict)
         let expected = if solo { 16u64 } else { 568u64 }
         assert found.space.states_len() == expected
         assert found.space.generated_edges() == expected * 53
         let cluster = bootstrap(solo)
-        require_quorum_proof(model, spec.try_conform(found.space, mut cluster, .{ name: "replication" }))
+        require_replication_proof(model, spec.try_conform(found.space, mut cluster, .{ name: "replication" }))
     }
 }
 
@@ -288,8 +258,8 @@ test "regression: even a minority append prevents that voter backing an empty lo
     replicate(mut cluster, .{ op: .Elect, sender: VOTER_A, term: 1, delivered: VOTER_B })
     replicate(mut cluster, .{ op: .Append, sender: VOTER_A, term: 1 })
     replicate(mut cluster, .{ op: .Elect, sender: VOTER_B, term: 2, delivered: VOTER_A })
-    assert !cluster.voters[1].leader && cluster.committed == .Empty
-    assert cluster.voters[0].term == 2 && cluster.voters[0].vote == 0 && !cluster.voters[0].leader
+    assert cluster.voters[1].role != .Leader && cluster.committed == .Empty
+    assert cluster.voters[0].term == 2 && cluster.voters[0].vote == 0 && cluster.voters[0].role != .Leader
 }
 
 test "a partition can leave two local leaders but only the new term can certify" {
@@ -299,15 +269,15 @@ test "a partition can leave two local leaders but only the new term can certify"
     assert cluster.certified && cluster.committed == .X
     replicate(mut cluster, .{ op: .Restart, sender: VOTER_B })
     replicate(mut cluster, .{ op: .Elect, sender: VOTER_B, term: 2, delivered: VOTER_C })
-    assert cluster.voters[0].leader && cluster.voters[1].leader
+    assert cluster.voters[0].role == .Leader && cluster.voters[1].role == .Leader
     replicate(mut cluster, .{ op: .Append, sender: VOTER_A, term: 1, delivered: TARGET_T })
     assert !cluster.certified && cluster.committed == .X
     replicate(mut cluster, .{ op: .Append, sender: VOTER_B, term: 2, delivered: VOTER_C })
     assert cluster.certified && cluster.committed == .FencedX
     replicate(mut cluster, .{ op: .Append, sender: VOTER_A, term: 1, delivered: VOTER_C })
-    assert !cluster.certified && !cluster.voters[0].leader && cluster.committed == .FencedX
+    assert !cluster.certified && cluster.voters[0].role != .Leader && cluster.committed == .FencedX
     replicate(mut cluster, .{ op: .Append, sender: VOTER_B, term: 2, delivered: VOTER_A })
-    assert cluster.voters[0].log == .FencedX
+    assert prefix_of(cluster.voters[0].log) == .FencedX
 }
 
 test "one voter: restart after a lost reply preserves the grant but not the role" {
@@ -318,8 +288,56 @@ test "one voter: restart after a lost reply preserves the grant but not the role
     replicate(mut cluster, .{ op: .Restart, sender: VOTER_A })
     replicate(mut cluster, .{ op: .Elect, sender: VOTER_A, term: 1 })
     replicate(mut cluster, .{ op: .Append, sender: VOTER_A, term: 1 })
-    assert !cluster.certified && cluster.voters[0].log == .X
+    assert !cluster.certified && prefix_of(cluster.voters[0].log) == .X
+    assert control_receipt(cluster.voters[0]) == .None
     replicate(mut cluster, .{ op: .Elect, sender: VOTER_A, term: 2 })
+    assert control_receipt(cluster.voters[0]) == .None
     replicate(mut cluster, .{ op: .Append, sender: VOTER_A, term: 2 })
     assert cluster.certified && cluster.committed == .FencedX
+    assert control_receipt(cluster.voters[0]) == .Some(.X)
+}
+
+test "local snapshots: all replicated cuts reconstruct their exact prefix and speculative tail" {
+    let cuts = 0u64
+    for history in control_histories() {
+        if history.view.finished { continue }
+        for through in 0..=history.entries.len() {
+            let node = Replica { id: VOTER_B, term: 2, vote: VOTER_B, log: history.entries.clone(), through }
+            let .Some(image) = snapshot_replica(node) else { std.test.fail_msg("snapshot failed"); continue }
+            assert image.through == through && image.tail == history.entries.slice(through, node.log.len())
+            if through == 0 { assert image.committed == ControlView {} }
+            let .Some(restored) = restore_replica(VOTER_B, false, image) else { std.test.fail_msg("restore failed"); continue }
+            assert restored.term == node.term && restored.vote == node.vote && restored.role == .Follower
+            assert restored.log == node.log && restored.through == through && control_receipt(restored) == .None
+            cuts += 1
+        }
+    }
+    assert cuts == 8
+}
+
+test "local snapshots reject foreign, unsupported and inconsistent images" {
+    let node = Replica { id: VOTER_A, solo: true }
+    assert campaign(mut node, 1) is .Some(_)
+    assert propose(mut node) is .Some(_)
+    let .Some(image) = snapshot_replica(node) else { std.test.fail_msg("missing image"); return }
+    assert restore_replica(VOTER_B, true, image) is .None
+    assert restore_replica(VOTER_A, false, image) is .None
+    image.version = 2
+    assert restore_replica(VOTER_A, true, image) is .None
+    image.version = 1
+    image.vote = TARGET_T
+    assert restore_replica(VOTER_A, true, image) is .None
+    image.vote = VOTER_A
+    image.through = 2
+    assert restore_replica(VOTER_A, true, image) is .None
+    image.through = 1
+    image.committed.grant = .Some(.Y)
+    assert restore_replica(VOTER_A, true, image) is .None
+    image.committed.grant = .Some(.X)
+    image.tail.push(.{ index: 2, term: 2, op: .Fence })
+    assert restore_replica(VOTER_A, true, image) is .None
+    image.term = 2
+    assert restore_replica(VOTER_A, true, image) is .Some(_)
+    image.tail[0].index = 3
+    assert restore_replica(VOTER_A, true, image) is .None
 }

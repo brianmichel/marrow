@@ -9,7 +9,7 @@ protocol or runtime require rerunning relevant checks.
 | --- | --- | --- |
 | Dispatch and recovery | [Fleet run](evidence/fleet.md), [submission faults](../tests/submissions.py), [handoff model](../src/target_tests.blood), [startup and supervisor loss](#read-only-diagnosis), [dispatch sync cuts](#dispatch-sync-cuts) | Recovery after startup loss, hung supervisors, power-loss ordering, verified backup and restore, safe operator reconciliation |
 | Placement and capacity | [Bounded scheduler](../src/scheduler_tests.blood), [worker ceilings and stale probes](#worker-admission) | Resource pressure, changing CPU quotas, sustained contention and scale tests |
-| Replicated control | [Authority boundary](adr/0002-fleet-authority.md), [fixed-quorum models](#replicated-control-models) | Verify configuration changes and asynchronous replication; implement and test durable state, snapshots and target fencing before HA claims |
+| Replicated control | [Authority boundary](adr/0002-fleet-authority.md), [fixed-quorum core and models](#replicated-control-models) | Verify configuration changes and broader message schedules; implement and test durable state, snapshot installation and target fencing before HA claims |
 | Execution and storage | [Verified transfer](specifications/fleet.md), [bounded logs and objects](#bounded-logs-and-objects), [dispatch faults](#dispatch-sync-cuts) | Isolation, aggregate history and workspace limits, retention that preserves live attempts and submission bindings, sustained volume exhaustion and recovery |
 | Identity and delegation | Pinned node and dispatch IDs, loopback access controls, [bounded lab transport](#control-exchanges) | Reviewed post-quantum authentication and transport, enrollment, revocation and least-authority agent grants; never substitute random tags for authentication |
 | Operations | Local CLI, [diagnosis](#read-only-diagnosis) and [dashboard](specifications/monitor.md) | Fleet health monitoring, clean upgrade/rollback and recovery drills |
@@ -47,13 +47,14 @@ injection, expected result, observed result and remaining limits for each drill.
 
 2026-12-23, Blood 0.0.19: [failure assumptions, protocol and bounds](specifications/replication.md).
 **Simulation only; the shipped controller is still single-authority.** Run
-`mise exec -- blood test --engine native` to repeat. All 26 tests passed on
+`mise exec -- blood test --engine native` to repeat. All 33 tests passed on
 Apple Silicon macOS 27.2.1 and Ubuntu 24.04 ARM64. `python3 -u tests/fleet.py --build`
 also passed with translated Linux x86-64; that exercises the existing CLI,
 not a replicated service or a native x86-64 model run.
 
 - [Election and replication](../src/replication_tests.blood): exhaustive
-  quorum-set exploration and conformance against a per-voter simulator.
+  quorum-set exploration and conformance against the [per-voter core](../src/replication.blood)
+  using the [control log reducer](../src/control_log.blood).
   One voter: 16 states, 848 edges. Three voters: 568 states, 30,104 edges.
   Both use 53 actions per state: three sender/term pairs × election or append
   × eight peer subsets, three restarts and two passive-target requests.
@@ -71,12 +72,29 @@ not a replicated service or a native x86-64 model run.
   extensions and eleven exact repeats. Rebuilding a stored log rejected
   duplicates, gaps, foreign finishes and stale terms; speculative suffixes
   stayed invisible until committed.
+- [Delayed messages](../src/async_replication_tests.blood): 1,083 reachable
+  states, 12,668 edges. Compared each mailbox-model edge against the core,
+  including replies in flight, voter restarts and visible receipts. After A's
+  local X, B could win with C and replace **only** a minority X with Y. With
+  X on A and B, even a dropped acknowledgement preserved X. Delivering the
+  old acknowledgement after B committed its barrier gave both local leaders
+  the same historical receipt, not fresh dispatch authority.
+- Removing the append reply's leader check produced `request 1, restart 1,
+  yes 1`: B stored X, A restarted, then B's delayed reply advanced A's commit
+  index as a follower. Restored the check and retained the failing trace. The
+  packet bits are X to B=1, X to C=2, vote to C=4, new append to A=8 or C=16.
+- [Local snapshot checks](../src/replication_tests.blood): all eight commit
+  cuts across empty, X, Y and X with barrier restored the exact prefix and
+  speculative suffix but never the role. Unsupported versions, foreign voter
+  or configuration, invalid vote, inconsistent prefix, future term in the
+  tail and a gap failed closed. Restarts in both models use these v1 images.
 
-Bounds: two terms, fixed voter sets, atomic rounds, intact voter state, one
-key and one target. No proof of liveness, message reordering across rounds,
-configuration transitions, disk recovery or enforcement at a real target.
-The replay check assumes a correct commit boundary; the two models are not
-an end-to-end replication implementation.
+Bounds: two terms, fixed voter sets, one key and one target. The asynchronous
+cut starts with A elected and only B can challenge via C. At most one proposal
+per term; no replicated finishes, follower commit notices or progress proof.
+Assumes atomic durable transitions and intact images. No configuration change,
+real storage, snapshot transfer, network or target enforcement was tested by
+these models. The existing CLI and fleet tests are separate regression checks.
 
 ## Concurrent inventory
 

@@ -1,0 +1,168 @@
+namespace marrow
+
+// Fixed one- or three-voter experiment. One immutable proposal per term.
+priv const VOTER_A: u8 = 1
+priv const VOTER_B: u8 = 2
+priv const VOTER_C: u8 = 4
+
+@derive(Copy, Eq)
+priv enum ControlRole { Follower, Candidate, Leader }
+
+@derive(Copy, Eq)
+priv enum ControlRpc { Vote, Append }
+
+priv struct Replica {
+    priv id: u8,
+    priv solo: bool = false,
+    priv term: u8 = 0,
+    priv vote: u8 = 0,
+    priv log: Vec<ControlEntry> = [],
+    priv through: u64 = 0,
+    priv role: ControlRole = .Follower,
+}
+
+priv struct ControlRequest {
+    priv sender: u8,
+    priv term: u8,
+    priv kind: ControlRpc,
+    priv entries: Vec<ControlEntry>,
+}
+
+@derive(Copy, Eq)
+priv struct ControlReply {
+    priv sender: u8,
+    priv recipient: u8,
+    priv term: u8,
+    priv kind: ControlRpc,
+    priv index: u64,
+    priv accepted: bool,
+}
+
+priv fn configured(solo: bool, id: u8) -> bool {
+    id == VOTER_A || (!solo && (id == VOTER_B || id == VOTER_C))
+}
+
+priv fn notice_term(mut node: Replica, term: u8) {
+    if term > node.term {
+        node.term = term
+        node.vote = 0
+        node.role = .Follower
+    }
+}
+
+priv fn last_term(log: Vec<ControlEntry>) -> u8 {
+    if log.is_empty() { 0 } else { log[log.len() - 1].term }
+}
+
+priv fn campaign(mut node: Replica, term: u8) -> Option<ControlRequest> {
+    if term <= node.term || term > 2 || !configured(node.solo, node.id) { return .None }
+    notice_term(mut node, term)
+    node.vote = node.id
+    node.role = if node.solo { .Leader } else { .Candidate }
+    .Some(.{ sender: node.id, term, kind: .Vote, entries: node.log.clone() })
+}
+
+priv fn propose(mut node: Replica) -> Option<ControlRequest> {
+    if node.role != .Leader { return .None }
+    if node.log.is_empty() {
+        let grant: Grant = if node.term == 1 { .X } else { .Y }
+        node.log.push(.{ index: 1, term: node.term, op: .Bind(grant) })
+    } else if last_term(node.log) < node.term {
+        node.log.push(.{ index: 2, term: node.term, op: .Fence })
+    }
+    if node.solo { node.through = node.log.len() }
+    .Some(.{ sender: node.id, term: node.term, kind: .Append, entries: node.log.clone() })
+}
+
+priv fn valid_control_log(log: Vec<ControlEntry>) -> bool {
+    let .Some(state) = restart_control(log, log.len()) else { return false }
+    !state.view.finished
+}
+
+priv fn receive_control(mut node: Replica, request: ControlRequest) -> Option<ControlReply> {
+    if !configured(node.solo, node.id) || !configured(node.solo, request.sender) || request.sender == node.id ||
+        request.term == 0 || request.term > 2 { return .None }
+    notice_term(mut node, request.term)
+    let reply = ControlReply { sender: node.id, recipient: request.sender, term: node.term,
+        kind: request.kind, index: request.entries.len(), accepted: false }
+    let incoming = last_term(request.entries)
+    if request.term != node.term || incoming > node.term || !valid_control_log(request.entries) { return .Some(reply) }
+    match (request.kind) {
+        .Vote => {
+            let current = last_term(node.log)
+            if (node.vote == 0 || node.vote == request.sender) &&
+                (incoming > current || (incoming == current && request.entries.len() >= node.log.len())) {
+                node.vote = request.sender
+                reply.accepted = true
+            }
+        },
+        .Append => {
+            if incoming != node.term || request.entries.len() < node.through { return .Some(reply) }
+            for i in 0..node.through { if node.log[i] != request.entries[i] { return .Some(reply) } }
+            node.role = .Follower
+            node.log = request.entries.clone()
+            reply.accepted = true
+        },
+    }
+    .Some(reply)
+}
+
+// For three voters a single distinct peer plus self is a majority.
+priv fn receive_control_reply(mut node: Replica, reply: ControlReply) -> bool {
+    if !configured(node.solo, node.id) || !configured(node.solo, reply.sender) || reply.sender == node.id ||
+        reply.recipient != node.id || reply.term > 2 { return false }
+    notice_term(mut node, reply.term)
+    if !reply.accepted || reply.term != node.term || reply.index != node.log.len() { return false }
+    match (reply.kind) {
+        .Vote => {
+            if node.role != .Candidate { return false }
+            node.role = .Leader
+        },
+        .Append => {
+            if node.role != .Leader || last_term(node.log) != node.term { return false }
+            node.through = reply.index
+        },
+    }
+    true
+}
+
+priv fn control_receipt(node: Replica) -> Option<Grant> {
+    if node.role != .Leader || node.through != node.log.len() || last_term(node.log) != node.term { return .None }
+    let .Some(state) = restart_control(node.log, node.through) else { return .None }
+    state.view.grant
+}
+
+priv struct ReplicaSnapshot {
+    priv version: u8 = 1,
+    priv id: u8,
+    priv solo: bool,
+    priv term: u8,
+    priv vote: u8,
+    priv through: u64,
+    priv committed: ControlView,
+    priv tail: Vec<ControlEntry>,
+}
+
+priv fn snapshot_replica(node: Replica) -> Option<ReplicaSnapshot> {
+    let .Some(state) = restart_control(node.log, node.through) else { return .None }
+    .Some(.{ id: node.id, solo: node.solo, term: node.term, vote: node.vote, through: node.through,
+        committed: state.view, tail: node.log.slice(node.through, node.log.len()) })
+}
+
+priv fn restore_replica(id: u8, solo: bool, image: ReplicaSnapshot) -> Option<Replica> {
+    if image.version != 1 || id != image.id || solo != image.solo || !configured(solo, id) || image.term > 2 ||
+        (image.vote != 0 && (image.term == 0 || !configured(solo, image.vote))) { return .None }
+    // Only in this bounded grammar does a view identify an exact prefix.
+    let log: Vec<ControlEntry> = []
+    if image.committed.grant is .Some(grant) {
+        let term = if grant == .X { 1u8 } else { 2u8 }
+        log.push(.{ index: 1, term, op: .Bind(grant) })
+        if image.committed.term > term { log.push(.{ index: 2, term: 2, op: .Fence }) }
+    }
+    if image.through != log.len() { return .None }
+    let .Some(prefix) = restart_control(log, image.through) else { return .None }
+    if prefix.view != image.committed { return .None }
+    for entry in image.tail { log.push(entry) }
+    if last_term(log) > image.term || !valid_control_log(log) { return .None }
+    .Some(.{ id, solo, term: image.term, vote: image.vote, through: image.through, log: move log })
+}

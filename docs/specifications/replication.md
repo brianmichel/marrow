@@ -1,8 +1,8 @@
-# Replicated control: safety experiment 1
+# Replicated control: bounded safety experiments
 
 **Test protocol only.** No server, new CLI command, disk format or upgrade
 path. [Fleet membership](../adr/0002-fleet-authority.md) still grants no vote.
-This checks two small parts of a possible Raft design, not Raft or failover.
+This checks small parts of a possible Raft design, not Raft or failover.
 
 ## Failure and trust boundary
 
@@ -12,7 +12,8 @@ explicitly fresh home with one voter A. Persist identity and configuration
 before voting. Restart in that configuration, never bootstrap from absence,
 timeout or an unreadable record. Lost media, a rolled-back home or an unknown
 version requires operator recovery, not a new election from empty history.
-A crash loses leadership and outstanding replies; term, vote and log survive.
+A crash loses leadership and local reply tracking; term, vote and log survive.
+Packets already sent can outlive either endpoint.
 A failed durability barrier earns no reply; stop that voter on ambiguous I/O.
 A lost reply is not a negative result. No clock, lease expiry or progress bound.
 
@@ -84,5 +85,49 @@ original identity through the current leader. No exactly-once effects.
 
 Use exhaustive finite exploration and an independent oracle for each cut.
 Report named action traces on disagreement and keep counterexamples as
-executable regression sequences. These cuts do not verify their composition,
-the evidence transport, media barriers, membership changes or the running CLI.
+executable regression sequences. Neither cut alone verifies their composition.
+
+## Asynchronous cut and local snapshots
+
+Keep the same one-key language and fixed voter sets. Each local transition is
+atomic, including its durable changes, **before** any output is available.
+Crashing before that boundary leaves the previous state and no new packet;
+after it the packet may or may not arrive. The simulator supplies authenticated
+sender and destination identities, not a wire parser. No Byzantine messages,
+identity reuse, concurrent campaigns by one voter in a term or term wraparound.
+
+- Split a round into campaign or proposal, request delivery and reply delivery.
+  A candidate needs its own durable vote and, for three voters, one distinct
+  configured peer. A leader uses the same threshold for a current-term append.
+  Each term has at most one immutable proposal. Send the complete short log;
+  compare actual last term and index for elections. Reject a rewrite of a known
+  committed prefix. Match replies by destination, term, kind and proposal end;
+  higher terms depose even on refusal. Restart clears both candidate and leader
+  roles. No queued reply can revive either. No follower commit propagation.
+- Count durable copies separately from the leader learning of commitment. A
+  delayed positive reply may confirm an **earlier** majority after another
+  leader has won. That is evidence for the same historical binding, not a new
+  grant, a linearizable read or proof the receiver still leads. Never discard a
+  longer committed prefix on that account. Expose the original receipt only
+  after locally learning a current-term commitment; do not dispatch anything.
+- In the three-voter interleaving start after A won term 1 with B and wrote X
+  locally. Deliver X to B and C independently. B may campaign once in term 2
+  with C, then send Y or X plus a barrier to A and C. Delay, omit or duplicate
+  requests and replies across all these steps, including across voter crashes.
+  Retain sent packets for redelivery. Check that a durable X majority cannot
+  turn into Y, even with no receipt, and that a learned commitment always has
+  matching durable support. This is one election topology, not general Raft.
+- A local version 1 image replaces the known committed prefix with its last
+  index and reduced view (including last term), retaining the speculative tail
+  separately, plus voter identity, fixed configuration, current term and vote.
+  In this cut the only replicated histories are empty, X, Y and X plus a
+  barrier; each view identifies its prefix uniquely. Reconstruct it and check
+  the entire suffix before returning a follower. Reject unknown versions,
+  mismatched configuration or identity, inconsistent views, invalid votes and
+  malformed logs. Never use a speculative entry as a receipt. The standalone
+  replay language also includes finishes; these are not replicated here.
+  Assume an intact image from this very voter and cluster, not a transfer,
+  rollback defense, repair of missing media or an atomic file implementation.
+
+No verification of evidence transport, media barriers, membership changes,
+target fencing or the running CLI.
