@@ -1,0 +1,276 @@
+namespace marrow
+
+@derive(Copy, Eq)
+priv enum ChangeStep {
+    Propose,
+    Store { peer: u8, index: u8 },
+    Ack { peer: u8, index: u8 },
+    Campaign(u8),
+    Request { candidate: u8, peer: u8 },
+    Reply { candidate: u8, peer: u8 },
+}
+
+// Independent set oracle. Include unacknowledged copies and votes in flight.
+@derive(Copy, Eq, Hash)
+priv struct ChangeFacts {
+    priv caught: bool = false,
+    priv joint: u8 = 0,
+    priv final: u8 = 0,
+    priv acks: u8 = VOTER_B,
+    priv through: u8 = 1,
+    priv second: u8 = 0,
+    priv for_a: u8 = 0,
+    priv for_d: u8 = 0,
+    priv heard_a: u8 = 0,
+    priv heard_d: u8 = 0,
+    priv winners: u8 = 0,
+}
+
+// Minimal certificates, with A=1, B=2, C=4, D=16. T=8 never contributes.
+priv fn enough_old(ids: u8) -> bool { (ids & 3) == 3 || (ids & 5) == 5 || (ids & 6) == 6 }
+priv fn enough_joint(ids: u8) -> bool { (ids & 6) == 6 || (ids & 19) == 19 || (ids & 21) == 21 }
+priv fn enough_new(ids: u8) -> bool { (ids & 6) == 6 || (ids & 18) == 18 || (ids & 20) == 20 }
+
+@derive(Copy)
+priv struct JointModel {}
+
+impl verify.Named<ChangeStep> for JointModel {
+    fn action_name(_m: Self, step: ChangeStep) -> str {
+        match (step) {
+            .Propose => "B proposes next configuration",
+            .Store { peer, index } => "append $index to $peer",
+            .Ack { peer, index } => "ack $index from $peer",
+            .Campaign(id) => "campaign $id",
+            .Request { candidate, peer } => "$candidate requests vote from $peer",
+            .Reply { candidate, peer } => "deliver $peer vote for $candidate",
+        }
+    }
+}
+
+impl verify.Model<ChangeFacts, ChangeStep> for JointModel {
+    fn init(_m: Self, mut out: Vec<ChangeFacts>) { out.push(ChangeFacts {}) }
+
+    fn actions(_m: Self, s: ChangeFacts, mut out: Vec<ChangeStep>) {
+        out.push(.Propose)
+        out.push(.Campaign(TARGET_T))
+        out.push(.Store { peer: VOTER_D, index: 1 })
+        if s.caught { out.push(.Ack { peer: VOTER_D, index: 1 }) }
+        // A sent packet remains available for arbitrary delay or duplication.
+        for peer: u8 in [VOTER_A, VOTER_C, VOTER_D] {
+            if s.joint != 0 { out.push(.Store { peer, index: 2 }) }
+            if s.final != 0 { out.push(.Store { peer, index: 3 }) }
+            if (s.joint & peer) != 0 { out.push(.Ack { peer, index: 2 }) }
+            if (s.final & peer) != 0 { out.push(.Ack { peer, index: 3 }) }
+        }
+        for candidate: u8 in [VOTER_A, VOTER_D] {
+            out.push(.Campaign(candidate))
+            let votes = if candidate == VOTER_A { s.for_a } else { s.for_d }
+            if (votes & candidate) == 0 { continue }
+            for peer: u8 in [VOTER_A, VOTER_B, VOTER_C, TARGET_T, VOTER_D] {
+                if peer == candidate { continue }
+                out.push(.Request { candidate, peer })
+                if (votes & peer) != 0 { out.push(.Reply { candidate, peer }) }
+            }
+        }
+    }
+
+    fn step(_m: Self, s: ChangeFacts, action: ChangeStep) -> Option<ChangeFacts> {
+        let n = s
+        match (action) {
+            .Propose => {
+                if (s.second & VOTER_B) != 0 { return .Some(s) }
+                if s.joint == 0 && (s.acks & VOTER_D) != 0 { n.joint = VOTER_B; n.acks = VOTER_B }
+                else if s.final == 0 && s.through == 2 { n.final = VOTER_B; n.acks = VOTER_B }
+            },
+            .Store { peer, index } => {
+                if (s.second & peer) != 0 { return .Some(s) }
+                if index == 1 { n.caught = true }
+                if index == 2 { n.joint |= peer }
+                if index == 3 && (s.joint & peer) != 0 { n.final |= peer }
+            },
+            .Ack { peer, index } => {
+                if (s.second & VOTER_B) != 0 { return .Some(s) }
+                if index == 1 && s.joint == 0 { n.acks |= VOTER_D }
+                if index == 2 && s.final == 0 {
+                    n.acks |= peer
+                    if enough_joint(n.acks) { n.through = 2 }
+                }
+                if index == 3 && peer != VOTER_A {
+                    n.acks |= peer
+                    if enough_new(n.acks) { n.through = 3 }
+                }
+            },
+            .Campaign(id) => {
+                if (s.second & id) != 0 { return .Some(s) }
+                if id == VOTER_A && (s.final & id) == 0 { n.for_a = id; n.heard_a = id; n.second |= id }
+                if id == VOTER_D && (s.joint & id) != 0 { n.for_d = id; n.heard_d = id; n.second |= id }
+            },
+            .Request { candidate, peer } => {
+                if peer == TARGET_T { return .Some(s) }
+                let pair = candidate | peer
+                // An A-containing pair cannot use N; a D-containing pair needs J on both.
+                if (pair & VOTER_A) != 0 && (s.final & pair) != 0 { return .Some(s) }
+                if (pair & VOTER_D) != 0 && (s.joint & pair) != pair { return .Some(s) }
+                n.second |= peer
+                if peer == VOTER_B { n.acks = 0 }
+                if ((s.for_a | s.for_d) & peer) != 0 || (s.joint & pair) == peer || (s.final & pair) == peer {
+                    return .Some(n)
+                }
+                if candidate == VOTER_A { n.for_a |= peer } else { n.for_d |= peer }
+            },
+            .Reply { candidate, peer } => {
+                if (s.winners & candidate) != 0 { return .Some(s) }
+                if candidate == VOTER_A {
+                    n.heard_a |= peer
+                    let won = if (s.joint & candidate) == 0 { enough_old(n.heard_a) } else { enough_joint(n.heard_a) }
+                    if won { n.winners |= candidate }
+                } else {
+                    n.heard_d |= peer
+                    let won = if (s.final & candidate) != 0 { enough_new(n.heard_d) } else { enough_joint(n.heard_d) }
+                    if won { n.winners |= candidate }
+                }
+            },
+        }
+        .Some(n)
+    }
+
+    fn check(_m: Self, s: ChangeFacts, mut broken: Vec<verify.FailureId>) {
+        if (s.for_a & s.for_d) != 0 || s.winners == (VOTER_A | VOTER_D) {
+            broken.push(verify.FailureId.invariant("joint", .Custom("two votes or two winners")))
+        }
+        if (s.joint != 0 && !s.caught) || (s.final & ~s.joint) != 0 || (s.final != 0 && s.through < 2) ||
+            (s.through >= 2 && !enough_joint(s.joint)) || (s.through == 3 && !enough_new(s.final)) {
+            broken.push(verify.FailureId.invariant("joint", .Custom("unsupported configuration")))
+        }
+        if (enough_joint(s.joint) && (s.winners & ~s.joint) != 0) || (enough_new(s.final) && (s.winners & ~s.final) != 0) {
+            broken.push(verify.FailureId.invariant("joint", .Custom("winner missing a durable configuration")))
+        }
+    }
+}
+
+@derive(Copy)
+priv struct ChangeCluster {
+    priv nodes: [ChangeReplica; 5] = [.{ id: VOTER_A }, .{ id: VOTER_B, role: .Leader, heard: VOTER_B, through: 1 },
+        .{ id: VOTER_C }, .{ id: TARGET_T, index: 0 }, .{ id: VOTER_D, index: 0 }],
+}
+
+priv fn change_slot(id: u8) -> u64 { id.trailing_zeros().to_u64() }
+
+priv fn deliver_change(mut cluster: ChangeCluster, action: ChangeStep) {
+    match (action) {
+        .Propose => propose_change(mut cluster.nodes[1]),
+        .Store { peer, index } => store_change(mut cluster.nodes[change_slot(peer)], index),
+        .Ack { peer, index } => acknowledge_change(mut cluster.nodes[1], index, peer),
+        .Campaign(id) => campaign_change(mut cluster.nodes[change_slot(id)]),
+        .Request { candidate, peer } => {
+            let sender = cluster.nodes[change_slot(candidate)]
+            vote_change(mut cluster.nodes[change_slot(peer)], sender)
+        },
+        .Reply { candidate, peer } => hear_change_vote(mut cluster.nodes[change_slot(candidate)], peer),
+    }
+}
+
+impl verify.Sut<ChangeFacts, ChangeStep> for ChangeCluster {
+    fn reset(mut sut: Self) { sut = ChangeCluster {} }
+    fn apply(mut sut: Self, step: ChangeStep) fails { verify.Refused } { deliver_change(mut sut, step) }
+    fn observe(sut: Self) -> ChangeFacts {
+        let s = ChangeFacts { caught: sut.nodes[4].index != 0, acks: sut.nodes[1].heard, through: sut.nodes[1].through,
+            heard_a: sut.nodes[0].heard, heard_d: sut.nodes[4].heard }
+        for node in sut.nodes {
+            if node.index >= JOINT_INDEX { s.joint |= node.id }
+            if node.index == NEW_INDEX { s.final |= node.id }
+            if node.term != 2 { continue }
+            s.second |= node.id
+            if node.vote == VOTER_A { s.for_a |= node.id }
+            if node.vote == VOTER_D { s.for_d |= node.id }
+            if node.role == .Leader { s.winners |= node.id }
+        }
+        s
+    }
+}
+
+test "joint change: delayed votes and configuration deliveries agree with the certificate oracle" {
+    let model = JointModel {}
+    let spec = verify.spec<JointModel, ChangeFacts, ChangeStep>(model)
+    let found = spec.try_explore(.{ name: "joint" })
+    require_replication_proof(model, found.verdict)
+    let cluster = ChangeCluster {}
+    require_replication_proof(model, spec.try_conform(found.space, mut cluster, .{ name: "joint" }))
+    assert found.space.states_len() == 1084
+    assert found.space.generated_edges() == 20751
+}
+
+test "joint change: certificate sets exclude the execution target and require both majorities" {
+    for ids: u8 in 0..32 {
+        assert change_quorum(OLD_INDEX, ids) == enough_old(ids)
+        assert change_quorum(JOINT_INDEX, ids) == enough_joint(ids)
+        assert change_quorum(NEW_INDEX, ids) == enough_new(ids)
+    }
+    for index: u8 in [OLD_INDEX, JOINT_INDEX, NEW_INDEX] {
+        let target = ChangeReplica { id: TARGET_T, index }
+        campaign_change(mut target)
+        assert target.term == 1 && target.role == .Follower
+    }
+}
+
+test "joint change: learner storage and acknowledgement are distinct and neither earns a vote" {
+    let cluster = ChangeCluster {}
+    deliver_change(mut cluster, .Propose)
+    assert cluster.nodes[1].index == OLD_INDEX
+    deliver_change(mut cluster, .Store { peer: VOTER_D, index: 1 })
+    deliver_change(mut cluster, .Propose)
+    assert cluster.nodes[1].index == OLD_INDEX
+    deliver_change(mut cluster, .Ack { peer: VOTER_D, index: 1 })
+    let voting = cluster
+    deliver_change(mut voting, .Campaign(VOTER_D))
+    deliver_change(mut voting, .Campaign(VOTER_A))
+    deliver_change(mut voting, .Request { candidate: VOTER_A, peer: VOTER_D })
+    assert voting.nodes[4].vote == 0 && voting.nodes[4].role == .Follower
+    deliver_change(mut cluster, .Propose)
+    deliver_change(mut cluster, .Ack { peer: VOTER_D, index: 1 })
+    assert cluster.nodes[1].heard == VOTER_B
+    deliver_change(mut cluster, .Store { peer: VOTER_D, index: 2 })
+    deliver_change(mut cluster, .Ack { peer: VOTER_D, index: 2 })
+    deliver_change(mut cluster, .Propose)
+    assert cluster.nodes[1].index == JOINT_INDEX && cluster.nodes[1].through == OLD_INDEX
+}
+
+test "joint change regression: direct replacement elects both A and D across the AC vs BD partition" {
+    let joint = ChangeCluster {}
+    let prefix: Vec<ChangeStep> = [.Store { peer: VOTER_D, index: 1 }, .Ack { peer: VOTER_D, index: 1 },
+        .Propose, .Store { peer: VOTER_D, index: 2 }]
+    for step in prefix { deliver_change(mut joint, step) }
+    // Negative control only: use BCD instead of J on the two replicas that saw the edit.
+    let direct = joint
+    direct.nodes[1].index = NEW_INDEX
+    direct.nodes[4].index = NEW_INDEX
+    let partition: Vec<ChangeStep> = [.Campaign(VOTER_D), .Request { candidate: VOTER_D, peer: VOTER_B },
+        .Campaign(VOTER_A), .Request { candidate: VOTER_A, peer: VOTER_C },
+        .Reply { candidate: VOTER_A, peer: VOTER_C }, .Reply { candidate: VOTER_D, peer: VOTER_B }]
+    for step in partition { deliver_change(mut direct, step); deliver_change(mut joint, step) }
+    let safe = verify.Sut.observe(joint)
+    let unsafe = verify.Sut.observe(direct)
+    assert safe.for_a == (VOTER_A | VOTER_C) && safe.for_d == (VOTER_B | VOTER_D)
+    assert unsafe.for_a == safe.for_a && unsafe.for_d == safe.for_d
+    assert unsafe.winners == (VOTER_A | VOTER_D) && safe.winners == VOTER_A
+}
+
+test "joint change: delayed replies cannot cross the final boundary or elect a stale joint candidate" {
+    let cluster = ChangeCluster {}
+    // A and C enter term 2 while A's durable J acknowledgement is in flight.
+    let steps: Vec<ChangeStep> = [.Store { peer: VOTER_D, index: 1 }, .Ack { peer: VOTER_D, index: 1 },
+        .Propose, .Store { peer: VOTER_A, index: 2 }, .Store { peer: VOTER_D, index: 2 },
+        .Campaign(VOTER_A), .Request { candidate: VOTER_A, peer: VOTER_C },
+        .Ack { peer: VOTER_A, index: 2 }, .Ack { peer: VOTER_D, index: 2 }, .Propose,
+        .Ack { peer: VOTER_D, index: 2 }, .Store { peer: VOTER_D, index: 3 }]
+    for step in steps { deliver_change(mut cluster, step) }
+    assert cluster.nodes[1].index == NEW_INDEX && cluster.nodes[1].through == JOINT_INDEX
+    deliver_change(mut cluster, .Ack { peer: VOTER_D, index: 3 })
+    assert cluster.nodes[1].through == NEW_INDEX
+    let election: Vec<ChangeStep> = [.Campaign(VOTER_D), .Request { candidate: VOTER_D, peer: VOTER_B },
+        .Reply { candidate: VOTER_D, peer: VOTER_B }, .Reply { candidate: VOTER_A, peer: VOTER_C },
+        .Reply { candidate: VOTER_A, peer: VOTER_C }]
+    for step in election { deliver_change(mut cluster, step) }
+    let s = verify.Sut.observe(cluster)
+    assert s.winners == VOTER_D && s.heard_a == (VOTER_A | VOTER_C)
+}

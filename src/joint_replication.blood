@@ -1,0 +1,84 @@
+namespace marrow
+
+// Separate simulation: one fixed history X, X/J or X/J/N. Never a fleet roster.
+priv const VOTER_D: u8 = 16
+priv const OLD_VOTERS: u8 = VOTER_A | VOTER_B | VOTER_C
+priv const NEW_VOTERS: u8 = VOTER_B | VOTER_C | VOTER_D
+priv const OLD_INDEX: u8 = 1
+priv const JOINT_INDEX: u8 = 2
+priv const NEW_INDEX: u8 = 3
+
+@derive(Copy)
+priv struct ChangeReplica {
+    priv id: u8,
+    priv index: u8 = OLD_INDEX,
+    priv term: u8 = 1,
+    priv vote: u8 = 0,
+    priv role: ControlRole = .Follower,
+    priv heard: u8 = 0,
+    priv through: u8 = 0,
+}
+
+priv fn change_member(index: u8, id: u8) -> bool {
+    let members = if index == OLD_INDEX { OLD_VOTERS } else if index == JOINT_INDEX { OLD_VOTERS | NEW_VOTERS }
+        else if index == NEW_INDEX { NEW_VOTERS } else { 0u8 }
+    id.popcount() == 1 && (members & id) != 0
+}
+
+priv fn change_quorum(index: u8, heard: u8) -> bool {
+    let old = (heard & OLD_VOTERS).popcount() >= 2
+    let new = (heard & NEW_VOTERS).popcount() >= 2
+    if index == JOINT_INDEX { old && new } else { (index == OLD_INDEX && old) || (index == NEW_INDEX && new) }
+}
+
+priv fn propose_change(mut leader: ChangeReplica) {
+    if leader.term != 1 || leader.role != .Leader { return }
+    if leader.index == OLD_INDEX && (leader.heard & VOTER_D) != 0 {
+        leader.index = JOINT_INDEX
+    } else if leader.index == JOINT_INDEX && leader.through == JOINT_INDEX {
+        leader.index = NEW_INDEX
+    } else { return }
+    leader.heard = leader.id
+}
+
+priv fn store_change(mut peer: ChangeReplica, index: u8) {
+    if peer.term != 1 || index != peer.index + 1 || index > NEW_INDEX { return }
+    if !change_member(JOINT_INDEX, peer.id) { return }
+    peer.index = index
+}
+
+priv fn acknowledge_change(mut leader: ChangeReplica, index: u8, peer: u8) {
+    if leader.term != 1 || leader.role != .Leader || index != leader.index { return }
+    if index == OLD_INDEX {
+        if peer == VOTER_D { leader.heard |= peer }
+    } else if change_member(index, peer) {
+        leader.heard |= peer
+        if change_quorum(index, leader.heard) { leader.through = index }
+    }
+}
+
+priv fn campaign_change(mut node: ChangeReplica) {
+    if node.term != 1 || !change_member(node.index, node.id) { return }
+    node.term = 2
+    node.vote = node.id
+    node.heard = node.id
+    node.role = .Candidate
+}
+
+priv fn vote_change(mut peer: ChangeReplica, candidate: ChangeReplica) {
+    if !change_member(candidate.index, peer.id) || !change_member(candidate.index, candidate.id) ||
+        !change_member(peer.index, candidate.id) || !change_member(peer.index, peer.id) { return }
+    if peer.term < candidate.term {
+        peer.term = candidate.term
+        peer.role = .Follower
+        peer.heard = 0
+        peer.vote = 0
+    }
+    if peer.term == candidate.term && peer.vote == 0 && peer.index <= candidate.index { peer.vote = candidate.id }
+}
+
+priv fn hear_change_vote(mut candidate: ChangeReplica, peer: u8) {
+    if candidate.role != .Candidate || !change_member(candidate.index, peer) { return }
+    candidate.heard |= peer
+    if change_quorum(candidate.index, candidate.heard) { candidate.role = .Leader }
+}

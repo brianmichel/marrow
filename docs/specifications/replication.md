@@ -129,5 +129,51 @@ identity reuse, concurrent campaigns by one voter in a term or term wraparound.
   Assume an intact image from this very voter and cluster, not a transfer,
   rollback defense, repair of missing media or an atomic file implementation.
 
-No verification of evidence transport, media barriers, membership changes,
-target fencing or the running CLI.
+These fixed-set cuts do not verify evidence transport, media barriers,
+membership changes, target fencing or the running CLI.
+
+## One joint voter change
+
+A separate simulation, **not** a change to the fixed-set protocol, snapshots
+or execution roster. Keep the failure assumptions above. Assume one authorized
+replacement, unique identities and one immutable term-1 history. The only
+prefixes are empty, the committed binding X (index 1, old ABC), X followed by
+J (index 2, joint ABC and BCD), and that prefix followed by N (index 3, new
+BCD). The index therefore identifies the exact prefix in this cut. B already
+leads term 1; ABC have X. D is a designated, initially empty learner. T is an
+execution member only, **not** D. No health event initiates a change.
+
+- Deliver X to D and separately return the durable acknowledgement. Neither
+  step makes D a voter. B can propose J only after both. Append one entry at
+  a time, never skip or roll back. Each replica uses the latest configuration
+  **in its own log**, including uncommitted entries. No global phase switch.
+- A majority means two distinct members of three. For both elections and
+  commitment, J needs a majority of **each** set. An overlap member counts
+  in both: BC suffices even though it is only half the union; AB and BD each
+  fall short. Only after B learns J's commitment can it append N. N uses BCD
+  alone. Start a fresh tally for each index; old replies cannot commit the
+  next entry. A replica with N excludes A even if A has not heard about the
+  change.
+- A and D may each campaign once in term 2. Persist a self-vote before
+  sending. For this conservative cut require candidate and elector eligible
+  in both views; an eligible higher-term request deposes B even if the
+  candidate's prefix is too short. Grant only for a prefix at least as long
+  and at most one candidate per term. A candidate may count each matching
+  reply once. Term 2 cannot append here; it blocks further local term-1
+  writes. An isolated B can still think it leads.
+- Independently delay, omit or repeat individual appends, vote requests and
+  positive replies, including after B steps down. Already sent messages
+  survive. Durable prefixes and votes identify the available replies because
+  appends are sequential and each campaign has a single immutable request.
+  A term-2 recipient refuses term-1 appends. Refusals are dropped;
+  ignoring them models a sender that never learns the higher term. Assume
+  atomic durable steps. No failed media, crashes, competing histories,
+  further changes, term-2 proposals, liveness or service authorization.
+
+Check at most one term-2 winner and that it includes every configuration
+with durable quorum support, **even if replies are lost**. Check B cannot
+learn a commitment without that support. As a negative control, let B and D
+switch directly to BCD after catch-up while A and C remain on ABC. Partition
+AC from BD. C can vote for A and B for D in the same term, producing two
+winners even with perfect single voting. Replay those delayed votes with J:
+BD alone must neither commit J nor elect D.

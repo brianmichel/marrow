@@ -9,7 +9,7 @@ protocol or runtime require rerunning relevant checks.
 | --- | --- | --- |
 | Dispatch and recovery | [Fleet run](evidence/fleet.md), [submission faults](../tests/submissions.py), [handoff model](../src/target_tests.blood), [startup and supervisor loss](#read-only-diagnosis), [dispatch sync cuts](#dispatch-sync-cuts), [offline controller restore](#offline-controller-restore), [contended recovery](evidence/soak.md), [explicit pre-claim cancellation](#pre-claim-cancellation), [staged Start cancellation](#staged-start-cancellation) | Bare claims and ambiguous startup, recovery after Start, hung supervisors, power-loss ordering, complete worker backup and fenced recovery, safe operator reconciliation |
 | Placement and capacity | [Bounded scheduler](../src/scheduler_tests.blood), [worker ceilings and stale probes](#worker-admission), [nested CPU quotas and affinity](#linux-cpu-discovery), [64 one-slot rounds per platform](evidence/soak.md) | Resource pressure, changing limits during execution, longer runs and larger fleets |
-| Replicated control | [Authority boundary](adr/0002-fleet-authority.md), [fixed-quorum core and models](#replicated-control-models) | Verify configuration changes and broader message schedules; implement and test durable state, snapshot installation and target fencing before HA claims |
+| Replicated control | [Authority boundary](adr/0002-fleet-authority.md), [fixed-quorum core and models](#replicated-control-models), [one joint change](#joint-voter-change) | Verify changing configurations across leader replacement, competing histories and restart; implement and test durable state, snapshot installation and target fencing before HA claims |
 | Execution and storage | [Verified transfer](specifications/fleet.md), [bounded logs and objects](#bounded-logs-and-objects), [attempt storage admission](#attempt-storage-admission), [dispatch faults](#dispatch-sync-cuts) | Isolation, native free-space checks, enforced workspace limits, retention that preserves live attempts and submission bindings, real volume exhaustion and recovery |
 | Identity and delegation | Pinned node and dispatch IDs, loopback access controls, [bounded lab transport](#control-exchanges), [opt-in managed environment](#managed-environment) | Reviewed post-quantum authentication and transport, enrollment, revocation and least-authority agent grants; never substitute random tags for authentication |
 | Operations | Local CLI, [fleet health](#fleet-health), [diagnosis](#read-only-diagnosis) and [monitor checks](#saved-fleet-monitors) | Longer fleet monitoring under load, clean upgrade/rollback and recovery drills |
@@ -80,6 +80,39 @@ access. Its output identifies the exact binaries tested. Use disposable state;
 never corrupt, stop or replace an operator's nodes to exercise a failure path.
 Do not report skipped gates as passing. Record the platform, workload, failure
 injection, expected result, observed result and remaining limits for each drill.
+
+## Joint voter change
+
+2026-12-23, Blood 0.0.19. [Protocol and failure assumptions](specifications/replication.md#one-joint-voter-change).
+**Simulation only.** Repeat `mise exec -- blood test --engine native -k 'joint change'`.
+The minimum checks passed with 55 native tests on both macOS 27.2.1 ARM64
+and Ubuntu 24.04 ARM64. `python3 -u tests/fleet.py --build` passed in 226.6 s
+with **translated** Linux x86-64. The fleet exercises the single-controller
+CLI, not a replicated service.
+
+- [Set oracle and regressions](../src/joint_replication_tests.blood) checked
+  1,084 reachable states and compared all 20,751 generated transitions with
+  the [per-replica simulation](../src/joint_replication.blood). No double
+  winner in term 2 or winner missing a configuration with durable quorum
+  support, even without its replies. All 32 subsets of ABCDT matched
+  the minimal certificates for each of old ABC, joint and new BCD. T is an
+  execution target only. D storing X or acknowledging X alone earned no vote.
+- Retained counterexample: after learner catch-up, change only B and D's
+  views, then partition AC from BD. D obtained B's vote, A obtained C's;
+  deliver C's reply first. **Direct replacement elected both A and D in
+  term 2.** With joint rules the same votes elected only A. In another trace
+  B learned joint commitment from ABD, then committed the final configuration
+  with D. Two delayed copies of C's vote could not elect joint candidate A.
+- In disposable Mac builds, removing the catch-up guard allowed B's first
+  proposal immediately. Counting an old acknowledgement leaked D's X reply
+  into the joint tally. Using only BCD for joint commitment let BD certify
+  without an old majority. Each mutation failed conformance; the learner
+  regression retains those steps. Trace bits A=1, B=2, C=4, T=8, D=16.
+
+One preselected replacement, one prefix per index, one term-1 proposer and
+only A or D campaigning in term 2. No recovery of an incomplete change by a
+new leader, conflicting suffixes, crashes in this cut, real storage, network,
+progress guarantee or dispatch authority. No automatic promotion or HA.
 
 ## Managed environment
 
