@@ -304,11 +304,13 @@ python3 tests/admission.py    # worker limits and stale starts; requires at leas
 python3 tests/persistence.py  # isolated file-size limit; Linux sync faults run in fleet --build
 python3 tests/storage.py      # bounded output, partial writes and concurrent object admission
 python3 -u tests/budgets.py   # optional: bounded timings, disposable workers, no remote connections
+python3 -u tests/soak.py ./marrow --rounds 4  # optional: local fault and recovery cycle, no network
 # Optional, on a running disposable target:
 sh tests/target.sh container:marrow-lab ./marrow
 # Apple Silicon, Apple container running, x86 translation, Python 3 and network:
 python3 tests/fleet.py --build  # build all three binaries and run in disposable containers
 python3 tests/fleet.py          # repeat fleet checks with existing binaries
+python3 -u tests/fleet.py --soak  # optional: 64 rounds per platform, existing binaries and network
 # Optional full-history release drill, new private destination only:
 work=$(mktemp -d)
 python3 -u tests/release.py build "$work/candidate"
@@ -334,6 +336,7 @@ without authoring configuration files or installing external services.
 - [Architecture and milestones](docs/architecture.md)
 - [Release gates and verification commands](docs/readiness.md)
 - [CLI and scheduling measurements](docs/evidence/budgets.md)
+- [Contended dispatch and recovery drill](docs/evidence/soak.md)
 - [Why the core is deterministic](docs/adr/0001-deterministic-core.md)
 - [Why fleet membership is separate from consensus](docs/adr/0002-fleet-authority.md)
 

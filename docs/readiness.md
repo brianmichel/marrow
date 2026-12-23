@@ -7,13 +7,13 @@ protocol or runtime require rerunning relevant checks.
 
 | Gate | Evidence so far | Still required |
 | --- | --- | --- |
-| Dispatch and recovery | [Fleet run](evidence/fleet.md), [submission faults](../tests/submissions.py), [handoff model](../src/target_tests.blood), [startup and supervisor loss](#read-only-diagnosis), [dispatch sync cuts](#dispatch-sync-cuts), [offline controller restore](#offline-controller-restore) | Recovery after startup loss, hung supervisors, power-loss ordering, complete worker backup and fenced recovery, safe operator reconciliation |
-| Placement and capacity | [Bounded scheduler](../src/scheduler_tests.blood), [worker ceilings and stale probes](#worker-admission) | Resource pressure, changing CPU quotas, sustained contention and scale tests |
+| Dispatch and recovery | [Fleet run](evidence/fleet.md), [submission faults](../tests/submissions.py), [handoff model](../src/target_tests.blood), [startup and supervisor loss](#read-only-diagnosis), [dispatch sync cuts](#dispatch-sync-cuts), [offline controller restore](#offline-controller-restore), [contended recovery](evidence/soak.md) | Recovery after startup loss, hung supervisors, power-loss ordering, complete worker backup and fenced recovery, safe operator reconciliation |
+| Placement and capacity | [Bounded scheduler](../src/scheduler_tests.blood), [worker ceilings and stale probes](#worker-admission), [64 one-slot rounds per platform](evidence/soak.md) | Resource pressure, changing CPU quotas, longer runs and larger fleets |
 | Replicated control | [Authority boundary](adr/0002-fleet-authority.md), [fixed-quorum core and models](#replicated-control-models) | Verify configuration changes and broader message schedules; implement and test durable state, snapshot installation and target fencing before HA claims |
 | Execution and storage | [Verified transfer](specifications/fleet.md), [bounded logs and objects](#bounded-logs-and-objects), [dispatch faults](#dispatch-sync-cuts) | Isolation, aggregate history and workspace limits, retention that preserves live attempts and submission bindings, sustained volume exhaustion and recovery |
 | Identity and delegation | Pinned node and dispatch IDs, loopback access controls, [bounded lab transport](#control-exchanges) | Reviewed post-quantum authentication and transport, enrollment, revocation and least-authority agent grants; never substitute random tags for authentication |
 | Operations | Local CLI, [diagnosis](#read-only-diagnosis) and [dashboard](specifications/monitor.md) | Fleet health monitoring, clean upgrade/rollback and recovery drills |
-| Release and performance | [Local release checks](#local-release-candidates), [bounded CLI and scheduling measurements](evidence/budgets.md) | Native x86-64 evidence, independent reproducibility, authenticated provenance, sustained fault and load runs against [budgets](architecture.md) |
+| Release and performance | [Local release checks](#local-release-candidates), [bounded CLI and scheduling measurements](evidence/budgets.md), [three-platform fault drill](evidence/soak.md) | Native x86-64 evidence, independent reproducibility, authenticated provenance, sustained fault and load runs against [budgets](architecture.md) |
 
 ## Minimum checkpoint checks
 

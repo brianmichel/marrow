@@ -298,11 +298,25 @@ def fleet(tmp, arm, x86):
     print('PASS all three execution targets, verified managed local workspace')
 
 
+def soak(containers):
+    # Install test dependencies only after exercising the unmodified worker images.
+    script = ROOT / 'tests/soak.py'
+    for name in containers:
+        print('SOAK', name, flush=True)
+        run('container', 'cp', script, name + ':/tmp/soak.py')
+        run('container', 'exec', name, 'apt-get', 'update', '-qq', timeout=120)
+        run('container', 'exec', name, 'env', 'DEBIAN_FRONTEND=noninteractive', 'apt-get', 'install',
+            '-yqq', '--no-install-recommends', 'python3', timeout=120)
+        subprocess.run(['container', 'exec', name, 'python3', '-u', '/tmp/soak.py', '/usr/local/bin/marrow'],
+                       check=True, timeout=600)
+
+
 def main():
     if not __debug__:
         raise SystemExit('Run without Python -O; assertions are required.')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--build', action='store_true', help='build the Mac and both Linux binaries first')
+    parser.add_argument('--soak', action='store_true', help='run the 64-round recovery drill on each platform (needs network)')
     parser.add_argument('--release-compiler', type=Path, help='mise-resolved Blood for frozen release exports (tests/release.py)')
     options = parser.parse_args()
     if options.release_compiler and not options.build:
@@ -315,6 +329,8 @@ def main():
         if not binary.is_file():
             raise SystemExit('Missing binary. Use python3 tests/fleet.py --build first.')
         print('BINARY', binary.name, hashlib.sha256(binary.read_bytes()).hexdigest())
+    if options.soak:
+        subprocess.run(['python3', '-u', ROOT / 'tests/soak.py', BIN], check=True, timeout=600)
     containers = []
     try:
         for arch, artifact in [('arm64', 'arm64'), ('amd64', 'x64')]:
@@ -328,6 +344,8 @@ def main():
             assert installed.split()[0].decode() == hashlib.sha256(binary.read_bytes()).hexdigest(), 'installed binary drift'
         with tempfile.TemporaryDirectory() as tmp:
             fleet(Path(tmp), *containers)
+        if options.soak:
+            soak(containers)
     finally:
         for name in containers:
             remove(name)
