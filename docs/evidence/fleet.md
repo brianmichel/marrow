@@ -77,6 +77,25 @@ PASS all three execution targets, verified managed local workspace
   member, one slot and serialized admission. They do not prove the transport,
   filesystem locking, crash recovery or distributed consensus correct.
 
+## Keyed recovery follow-up
+
+`python3 tests/submissions.py` uses six independent clients, two temporary
+homes and a transport shim that drops requests or replies around the real
+worker. The first run failed on the unsupported `--key` option. A later test
+exposed an `attach` that accepted a mismatched tag. After adding dispatch
+checks, the following passed:
+
+```text
+KEY six concurrent clients, one launch; conflict rejected; offline lookup without original inputs
+RECOVERY lost reply confirmed; missing dispatch and mismatched tag never confirmed or relaunched
+```
+
+The full build passed 13 native Blood tests on each native platform and ran
+all three binaries, including `KEY original ID returned while destination
+offline` with a stopped Linux x86-64 container. The new bounded check covers
+one binding, five abstract states and 30 transitions. These checks assume
+intact state, not power failure or malicious filesystem changes.
+
 ## Keep a fleet open for exploration
 
 After `--build`, use fresh names and a new private home. These containers are

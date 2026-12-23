@@ -1,0 +1,52 @@
+namespace marrow
+
+@derive(std.Json)
+priv struct Binding {
+    pub version: u8 = 1,
+    pub id: str,
+    pub intent: str,
+}
+
+priv fn binding_path(root: str, key: str) -> str fails { std.sys.IoError } {
+    if !portable(key) { fail std.sys.io(.Invalid, "expected a portable submission key") }
+    "$root/submissions/${fingerprint(key)}.json"
+}
+
+priv fn binding(root: str, path: str) -> Binding needs { std.sys.Fs } fails { std.sys.IoError } {
+    let saved = read_json<Binding>(path)?
+    if saved.version != 1 || !valid_id(saved.id) || !lowercase_hex(saved.intent, 64) {
+        fail std.sys.io(.Invalid, path)
+    }
+    receipt(root, saved.id)?
+    saved
+}
+
+// JSON preserves argument boundaries. Only the fingerprint goes to disk.
+priv fn request_digest(request: FleetRequest, policy: str, name: Option<str>, command: Vec<str>) -> str {
+    let fields: Vec<str> = ["v1", policy.clone(), std.json.encode(name), std.json.encode(command),
+        std.json.encode(request.requirements), std.json.encode(request.workspace)]
+    fingerprint(std.json.encode(fields))
+}
+
+priv fn original_id(saved: Binding, intent: str) -> str fails { std.sys.IoError } {
+    if saved.intent != intent { fail std.sys.io(.Exists, "submission key already bound to a different request") }
+    saved.id.clone()
+}
+
+priv fn confirms(id: str, dispatch: str, reply: FleetReply) -> bool {
+    lowercase_hex(dispatch, 48) && reply.id == id && reply.dispatch == dispatch
+}
+
+priv fn reconcile(root: str, id: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let entry = receipt(root, id)?
+    if !entry.acknowledged {
+        let .Some(member) = entry.plan.selected else { fail std.sys.io(.Invalid, id) }
+        if entry.version != 2 { fail std.sys.io(.Invalid, "legacy receipt has no dispatch tag") }
+        let reply = exchange(member.target, FleetRequest { version: 2, op: "confirm", identity: member.identity.clone(), id: id.clone() })?
+        if !confirms(id, entry.dispatch, reply) { fail std.sys.io(.Denied, "unconfirmed $id: dispatch mismatch") }
+        entry.acknowledged = true
+        std.sys.Fs.write_atomic("$root/placements/$id.json", std.json.encode(entry))?
+    }
+    std.sys.Stdio.write_out("$id\n")?
+}

@@ -1,0 +1,65 @@
+namespace marrow
+
+@derive(Copy, Eq, Hash)
+priv enum DispatchPhase { Empty, Bound, LostBeforeSend, Accepted, Confirmed }
+
+@derive(Copy, Eq)
+priv enum DispatchAction { Submit, Conflict, Crash, Accept, Recover, ForeignReply }
+
+@derive(Copy)
+priv struct DispatchModel {}
+
+impl verify.Named<DispatchAction> for DispatchModel {
+    fn action_name(_m: Self, a: DispatchAction) -> str {
+        match (a) {
+            .Submit => "submit", .Conflict => "different intent", .Crash => "disconnect",
+            .Accept => "worker commit", .Recover => "confirm", .ForeignReply => "other dispatch",
+        }
+    }
+}
+
+impl verify.Model<DispatchPhase, DispatchAction> for DispatchModel {
+    fn init(_m: Self, mut out: Vec<DispatchPhase>) { out.push(.Empty) }
+    fn actions(_m: Self, _s: DispatchPhase, mut out: Vec<DispatchAction>) {
+        out.push(.Submit); out.push(.Conflict); out.push(.Crash)
+        out.push(.Accept); out.push(.Recover); out.push(.ForeignReply)
+    }
+    fn step(_m: Self, phase: DispatchPhase, action: DispatchAction) -> Option<DispatchPhase> {
+        let tag = "0123456789abcdef0123456789abcdef0123456789abcdef"
+        let saved = Binding { id: "1-2", intent: "first" }
+        let accepted = phase == .Accepted || phase == .Confirmed
+        match (action) {
+            .Submit => {
+                if phase == .Empty { return .Some(.Bound) }
+                let result = try original_id(saved, "first")
+                assert result is .Ok(id) && id == "1-2"
+            },
+            .Conflict => {
+                if phase != .Empty {
+                    let conflict = try original_id(saved, "other")
+                    assert conflict.is_err()
+                }
+            },
+            .Crash => { if phase == .Bound { return .Some(.LostBeforeSend) } },
+            .Accept => { if phase == .Bound { return .Some(.Accepted) } },
+            .Recover => {
+                let reply = if accepted { FleetReply { id: "1-2", dispatch: tag.clone() } } else { FleetReply {} }
+                assert confirms(saved.id, tag, reply) == accepted
+                if accepted { return .Some(.Confirmed) }
+            },
+            .ForeignReply => {
+                assert !confirms(saved.id, tag, FleetReply { id: "1-2", dispatch: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" })
+                assert !confirms(saved.id, tag, FleetReply { id: "9-9", dispatch: tag.clone() })
+            },
+        }
+        .Some(phase)
+    }
+    fn check(_m: Self, _phase: DispatchPhase, mut _broken: Vec<verify.FailureId>) {}
+}
+
+test "one submission key: replay retains its ID and recovery requires the original dispatch" {
+    let spec = verify.spec<DispatchModel, DispatchPhase, DispatchAction>(DispatchModel {})
+    let graph = spec.explore(.{ name: "keyed submission" })
+    assert graph.states_len() == 5
+    assert graph.generated_edges() == 30
+}

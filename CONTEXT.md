@@ -9,6 +9,9 @@ that disconnect or sleep.
 A request for work with inputs, outputs, placement constraints and a lifecycle policy.
 _Avoid_: job, allocation
 
+**Submission key**:
+A caller-chosen identifier that binds one task request to its original placement. Repeating the request retrieves that placement; it does not request a retry.
+
 **Attempt**:
 One try at a task. Retrying creates a new attempt and preserves the previous outcome.
 _Avoid_: task, retry in place

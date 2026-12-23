@@ -1,4 +1,4 @@
-# Targeted execution, protocols 1 and 2 (experimental)
+# Targeted execution, protocols 1–3 (experimental)
 
 `marrow on container:NAME …` or `marrow on ssh:ALIAS …` invokes a fresh
 `marrow __request` process using Apple Containers or OpenSSH. This is an
@@ -19,9 +19,10 @@ status and cancel. The target owns its environment, working directory, record,
 output and supervisor. The client inherits stdout/stderr and returns the
 transport's exit code. Neither side stores a second copy of command arguments.
 
-Direct `on` uses version 1. For scheduled attempts the controller sends version
-2 with the node identity from the placement receipt. Reject an identity mismatch
-before accessing the attempt. A received command executes locally, never via
+Direct `on` uses version 1. Legacy scheduled attempts use version 2 with the
+node identity from the placement receipt. Version 3 checks both the node and
+the dispatch tag in the target's attempt directory before inspecting, streaming
+or cancelling. Reject any mismatch before accessing the attempt. A received command executes locally, never via
 another controller's receipt. Discovery, staging, managed launches and output
 fetches use the separate [fleet protocol](fleet.md) via `marrow __fleet`.
 

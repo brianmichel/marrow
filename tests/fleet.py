@@ -30,6 +30,7 @@ def build(suffix):
     blood('check')
     blood('test', '--engine', 'native')
     blood('build', '-o', './marrow')
+    print(run('python3', ROOT / 'tests/submissions.py').decode().strip())
     name = 'marrow-builder-' + suffix
     tools = ROOT / '.tools'
     tools.mkdir(exist_ok=True)
@@ -131,7 +132,8 @@ def fleet(tmp, arm, x86):
     script = tmp / 'transform.sh'
     script.write_text('#!/bin/sh\nset -eu\ncp payload.bin result.bin\nprintf mutated > payload.bin\nuname -m\n')
     inputs = ['--input', source, '--input', script, '--output', 'result.bin', '--', './transform.sh']
-    cold = schedule('--require', 'linux,x86_64', '--name', 'Transform', *inputs)
+    cold_args = ['--key', 'transform-1', '--require', 'linux,x86_64', '--name', 'Transform', *inputs]
+    cold = schedule(*cold_args)
     assert wait(cold).strip() == b'x86_64'
     receipt = decision(cold)
     assert receipt['plan']['selected']['alias'] == 'x86' and receipt['acknowledged']
@@ -223,6 +225,9 @@ def fleet(tmp, arm, x86):
 
     run('container', 'stop', x86)
     assert nodes()['x86']['reason'] == 'unavailable'
+    assert schedule(*cold_args) == cold
+    assert cli('lookup', 'transform-1').decode().strip() == cold
+    print('KEY original ID returned while destination offline')
     assert plan('--require', 'linux', *inputs)['selected']['alias'] == 'arm'
     run('container', 'start', x86)
     assert nodes()['x86']['reason'] == 'eligible'

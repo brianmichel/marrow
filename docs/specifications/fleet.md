@@ -1,4 +1,4 @@
-# Fleet protocol 1
+# Fleet protocols 1 and 2
 
 ## Membership and observations
 
@@ -32,6 +32,39 @@ and winning member before dispatch. Plan must not transfer or launch. On lost
 receipt keep the controller-generated ID and pinned destination. Never try a
 second winner automatically. The target's exclusive directory creation fences
 duplicate launches for one ID, not repeated user submissions.
+
+## Lost responses and keyed submission
+
+`schedule --key KEY` binds a case-sensitive portable label in one controller
+home. Under the placement lock, look up a digest of the key and compare a
+versioned request fingerprint (name, policy, ordered requirements, workspace
+manifest and argument vector). Never store raw key or arguments in the binding.
+Changing input bytes or intent is a conflict. A match returns the same ID
+without probing, choosing, transferring or launching again; local input files
+must still be readable. Keys have no automatic expiry. `plan` takes no key.
+
+After staging and before sending start, publish the unconfirmed receipt, then
+atomically bind the key. A process interruption between these writes leaves
+an inert receipt but no dispatch. After binding, even an interruption before
+send cannot authorize a second launch. `lookup KEY` retrieves the ID without
+needing the original files. An unconfirmed ID is not proof of execution.
+
+Use fleet exchange v1 for probes, staging and legacy requests. New starts and
+fetches require v2 with a random dispatch tag; v2 confirm requires no tag in
+the request. Older workers must reject a v2 start rather than launch silently
+without storing its tag. Legacy scheduled lookups, cancellation and fetches
+require a published, untagged attempt. Direct `on` is explicit operator access.
+A tag identifies a dispatch; it is not authentication. The worker stores it
+in the exclusively reserved attempt directory before publishing the attempt.
+`reconcile ID` asks the pinned target for its stored tag and validates the
+attempt record. Only a matching tag upgrades an unconfirmed receipt. Never
+send start during reconciliation. Silence, a missing record, a legacy receipt
+without a tag, a mismatch or a changed node cannot confirm or revoke work.
+Acknowledgement means a worker record exists, not that the process finished.
+
+Scope: intact private controller and target filesystems with atomic replacement,
+not power-loss durability, malicious targets or replicated controllers. Never
+remove bindings to reclaim space or infer it is safe to retry from silence.
 
 ## Data transfer
 

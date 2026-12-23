@@ -13,6 +13,9 @@ Marrow · task execution
   marrow schedule [OPTIONS] -- PROGRAM [ARGS...]   Place and run in a new workspace
       --require linux,arm64,tool:git   --policy locality|spread   --name LABEL
       --input PATH   --output NAME     Repeat for multiple files
+      --key KEY                    Deduplicate submissions in this controller home
+  marrow lookup KEY                Find the original scheduled ID offline
+  marrow reconcile ID              Confirm a lost acknowledgement without relaunching
   marrow placements                List scheduled attempt IDs and destinations
   marrow explain ID                Show the recorded decision as JSON
   marrow fetch ID NAME DEST        Verify and save a declared output
@@ -139,7 +142,12 @@ priv fn cli(args: Vec<str>, direct: bool = false) -> u8
         return 0
     }
     let root = root_dir()?
-    if verb == "join" || verb == "leave" || verb == "drain" || verb == "resume" || verb == "nodes" || verb == "plan" || verb == "schedule" {
+    if verb == "lookup" && args.len() == 2 {
+        let saved = binding(root, binding_path(root, args[1])?)?
+        std.sys.Stdio.write_out("${saved.id}\n")?
+        return 0
+    }
+    if verb == "reconcile" || verb == "join" || verb == "leave" || verb == "drain" || verb == "resume" || verb == "nodes" || verb == "plan" || verb == "schedule" {
         fleet_cli(root, args)?
         return 0
     }
@@ -185,8 +193,9 @@ priv fn cli(args: Vec<str>, direct: bool = false) -> u8
             if !direct && allowed_command(args) && std.sys.Fs.exists("$root/placements/$id.json")? {
                 let entry = receipt(root, id)?
                 if entry.plan.selected is .Some(node) {
-                    if node.target != "local" { return on_target(node.target, args, node.identity)? }
+                    if node.target != "local" { return on_target(node.target, args, node.identity, entry.dispatch)? }
                     if node.identity != node_identity(root)? { fail std.sys.io(.Denied, "local identity changed") }
+                    check_dispatch(root, id, entry.dispatch)?
                 }
             }
             if verb == "logs" || verb == "attach" { return output(dir, verb == "attach")? }

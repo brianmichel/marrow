@@ -7,6 +7,7 @@ priv struct TargetRequest {
     pub version: u8,
     pub args: Vec<str>,
     pub identity: str = "",
+    pub dispatch: str = "",
 }
 
 priv fn allowed_command(args: Vec<str>) -> bool {
@@ -37,10 +38,16 @@ priv fn receive_json<T: std.Json>(limit: u64) -> T needs { std.sys.Stdio } fails
 
 priv fn receive_request() -> Vec<str> needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random } fails { std.sys.IoError } {
     let req = receive_json<TargetRequest>(MAX_REQUEST)?
-    if req.version == 2 {
-        if req.identity != node_identity(root_dir()?)? { fail std.sys.io(.Denied, "target identity changed") }
-    } else if req.version != 1 || !req.identity.is_empty() { fail std.sys.io(.Invalid, "unsupported request") }
     if !allowed_command(req.args) { fail std.sys.io(.Invalid, "unsupported request") }
+    if req.version == 2 || req.version == 3 {
+        let root = root_dir()?
+        if req.identity != node_identity(root)? { fail std.sys.io(.Denied, "target identity changed") }
+        if req.args.len() != 2 || (req.version == 3 && req.dispatch.is_empty()) {
+            fail std.sys.io(.Invalid, "expected a pinned attempt command")
+        }
+        check_dispatch(root, req.args[1], req.dispatch)?
+    } else if req.version != 1 || !req.identity.is_empty() { fail std.sys.io(.Invalid, "unsupported request") }
+    if req.version != 3 && !req.dispatch.is_empty() { fail std.sys.io(.Invalid, "unsupported dispatch") }
     move req.args
 }
 
@@ -90,12 +97,12 @@ priv fn transport(target: str, interactive: bool, fleet: bool = false) -> std.sy
     cmd
 }
 
-priv fn on_target(target: str, args: Vec<str>, identity: str = "") -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
+priv fn on_target(target: str, args: Vec<str>, identity: str = "", dispatch: str = "") -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
     let interactive = args.len() == 1 && args[0] == "console"
     if !interactive && !allowed_command(args) { fail std.sys.io(.Invalid, "unsupported target command") }
     let cmd = transport(target, interactive)?
-    let version: u8 = if identity.is_empty() { 1 } else { 2 }
-    let body = std.json.encode(TargetRequest { version, args: args.clone(), identity: identity.clone() })
+    let version: u8 = if identity.is_empty() { 1 } else if dispatch.is_empty() { 2 } else { 3 }
+    let body = std.json.encode(TargetRequest { version, args: args.clone(), identity: identity.clone(), dispatch: dispatch.clone() })
     if body.len() > MAX_REQUEST { fail std.sys.io(.Invalid, "request exceeds 64 KiB") }
     let child = std.sys.spawn_io(cmd, .{
         stdin: if interactive { .Inherit } else { .Pipe }, stdout: .Inherit, stderr: .Inherit,

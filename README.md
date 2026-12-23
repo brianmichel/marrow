@@ -61,6 +61,31 @@ reverses those priorities. Ties go to the first alias alphabetically.
 - An **unconfirmed** dispatch might have started. Inspect the ID before retrying.
   A new submission can repeat side effects.
 
+### Recover a lost response
+
+Choose a unique submission key **before** sending work that must not run twice:
+
+```sh
+./marrow schedule --key report-001 -- uname -a
+id=$(./marrow lookup report-001)
+./marrow reconcile "$id"
+./marrow status "$id"
+```
+
+Within one controller home, repeating the same keyed submission returns the
+original ID even if the target is offline. It does **not** indicate success or
+redispatch the work. Changing the request, including input contents, is an
+error. `lookup` needs neither the inputs nor the network. Use a case-sensitive
+portable filename as the key (up to 128 bytes), not a secret. Bindings persist.
+
+`reconcile` checks an unconfirmed dispatch against the original node's stored
+attempt and dispatch tag. It never launches a process. If the controller died
+just before dispatch, the binding may remain unconfirmed forever. Investigate
+before using a fresh key. This protects against duplicate client submissions,
+not lost disks, multiple independent controllers or repeated external effects.
+Upgrade workers before scheduling with a newer controller; legacy placements
+remain readable but lack dispatch tags.
+
 See the [three-node demo and measured results](docs/evidence/fleet.md) and
 [fleet protocol](docs/specifications/fleet.md).
 
@@ -163,6 +188,7 @@ mise exec -- blood check
 mise exec -- blood lint src/*.blood
 sh tests/smoke.sh ./marrow
 sh tests/ui.sh ./marrow  # requires curl
+python3 tests/submissions.py  # concurrent clients and lost responses
 # Optional, on a running disposable target:
 sh tests/target.sh container:marrow-lab ./marrow
 # Apple Silicon, Apple container running, x86 translation, Python 3 and network:
@@ -187,6 +213,7 @@ without authoring configuration files or installing external services.
 
 - [Vocabulary](CONTEXT.md)
 - [Architecture and milestones](docs/architecture.md)
+- [Release gates and verification commands](docs/readiness.md)
 - [Why the core is deterministic](docs/adr/0001-deterministic-core.md)
 - [Why fleet membership is separate from consensus](docs/adr/0002-fleet-authority.md)
 

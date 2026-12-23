@@ -6,6 +6,7 @@ priv const MAX_EXCHANGE: u64 = 12582912
 priv struct FleetRequest {
     pub version: u8,
     pub op: str,
+    pub dispatch: str = "",
     pub identity: str = "",
     pub id: str = "",
     pub name: Option<str> = .None,
@@ -20,10 +21,18 @@ priv struct FleetRequest {
 @derive(std.Json)
 priv struct FleetReply {
     pub version: u8 = 1,
+    pub dispatch: str = "",
     pub offer: Option<Offer> = .None,
     pub file: Option<Artifact> = .None,
     pub data: str = "",
     pub id: str = "",
+}
+
+priv fn random_tag() -> str needs { std.sys.Random } fails { std.sys.IoError } {
+    let bytes = std.sys.Random.bytes(24) catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, "random identity"),
+    }
+    std.enc.hex_str(bytes)
 }
 
 priv fn node_identity(root: str) -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
@@ -31,10 +40,7 @@ priv fn node_identity(root: str) -> str needs { std.sys.Fs, std.sys.Random } fai
     if !std.sys.Fs.exists(path)? {
         std.sys.Fs.with_lock("$root/node-id.lock", .Exclusive) {
             if !std.sys.Fs.exists(path)? {
-                let bytes = std.sys.Random.bytes(24) catch {
-                    std.os.Errno { code } => fail std.sys.io_of(code, "node identity"),
-                }
-                std.sys.Fs.write_atomic(path, std.enc.hex_str(bytes))?
+                std.sys.Fs.write_atomic(path, random_tag()?)?
             }
         }?
     }
@@ -94,9 +100,28 @@ priv fn verified_payload(file: Artifact, text: str) -> Vec<u8> fails { std.sys.I
     bytes
 }
 
+priv fn check_dispatch(root: str, id: str, dispatch: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !valid_id(id) { fail std.sys.io(.Invalid, "invalid attempt ID") }
+    if dispatch.is_empty() {
+        // Tags precede record publication. Never classify an uncommitted attempt as legacy.
+        load_record("$root/$id")?
+        if std.sys.Fs.exists("$root/$id/dispatch.json")? { fail std.sys.io(.Denied, "dispatch tag required") }
+        return
+    }
+    if !lowercase_hex(dispatch, 48) || read_json<str>("$root/$id/dispatch.json")? != dispatch {
+        fail std.sys.io(.Denied, "dispatch mismatch")
+    }
+}
+
 priv fn worker(root: str, req: FleetRequest, cpus: u64) -> FleetReply
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
-    if req.version != 1 || !valid_workspace(req.workspace) || req.requirements.len() > 32 { fail std.sys.io(.Invalid, "fleet protocol or workspace") }
+    let supported = match (req.version) {
+        1 => req.dispatch.is_empty() && req.op != "confirm",
+        2 => if req.op == "confirm" { req.dispatch.is_empty() }
+            else { (req.op == "start" || req.op == "fetch") && lowercase_hex(req.dispatch, 48) },
+        _ => false,
+    }
+    if !supported || !valid_workspace(req.workspace) || req.requirements.len() > 32 { fail std.sys.io(.Invalid, "fleet protocol or workspace") }
     let identity = node_identity(root)?
     if req.op == "probe" {
         return FleetReply { offer: .Some(inspect_node(root, identity, req, cpus)?) }
@@ -108,7 +133,14 @@ priv fn worker(root: str, req: FleetRequest, cpus: u64) -> FleetReply
         return FleetReply { file: .Some(file.clone()) }
     }
     if !valid_id(req.id) { fail std.sys.io(.Invalid, "invalid attempt ID") }
+    if req.op == "confirm" {
+        let dir = "$root/${req.id}"
+        load_record(dir)?
+        let tag = read_json<str>("$dir/dispatch.json")?
+        return FleetReply { id: req.id.clone(), dispatch: move tag }
+    }
     if req.op == "fetch" {
+        check_dispatch(root, req.id, req.dispatch)?
         let dir = "$root/${req.id}"
         if phase_of(load_record(dir)?) != .Succeeded { fail std.sys.io(.Denied, "outputs require success") }
         let results = read_json<Results>("$dir/results.json")?
@@ -133,8 +165,8 @@ priv fn worker(root: str, req: FleetRequest, cpus: u64) -> FleetReply
         if check.reason != "eligible" || check.missing_files != 0 {
             fail std.sys.io(.Denied, "admission changed: ${check.reason}, ${check.missing_files} missing artifacts")
         }
-        let id = submit_at(root, req.id, req.args, req.name, .Some(req.workspace.clone()))?
-        FleetReply { id: move id }
+        let id = submit_at(root, req.id, req.args, req.name, .Some(req.workspace.clone()), req.dispatch)?
+        FleetReply { id: move id, dispatch: req.dispatch.clone() }
     }?
 }
 
