@@ -49,7 +49,81 @@ uses its own temporary homes, never invokes Apple Containers and stops its own
 idle UI. Per-CLI timeout: 30 seconds. `PATH` during the fleet and cache tests
 contains only the fixture directory. Workers execute absolute command paths.
 
-## Results, 2026-12-23
+## Local history, 2026-12-23
+
+Apple M5 Pro, 18 CPUs, 64 GiB, macOS 27.2.1 ARM64, Python 3.15.3,
+Blood 0.0.19. Repeat the build above with `bf3fd74` in place of `48333d3`.
+Use the current harness for both binaries, baseline first:
+
+```sh
+python3 -u tests/budgets.py --local "$baseline/before"
+python3 -u tests/budgets.py --local ./marrow
+cp src/scheduler_bench.blood "$baseline/src/"
+mise exec -- sh -c 'cd "$1" && blood bench -k local_decision --samples 20' sh "$baseline"
+mise exec -- blood bench -k local_decision --samples 20
+```
+
+**Pure decision, nanoseconds per iteration.** Blood's `-O3` benchmark
+reported median / p95 **42.61 / 47.57** before and **40.70 / 43.43** after.
+[One eligible local offer](../../src/scheduler_bench.blood), alternating
+zero and one active of two slots, no files or requirements. Each iteration
+runs `evaluate` and `choose` with locality, consuming the winning alias.
+Batched iterations, not individual request tails. The scheduler itself did
+not change. This excludes observation, transport, plan serialization and
+persistence. **The 1 ms end-to-end local scheduling target is still unmet.**
+
+**CLI, milliseconds p50 / p95.** Twenty samples per row. `--local` skips UI,
+shim and transfer tests. The first three histories start with copies of a
+real successful record only. The fourth adds a six-byte log and empty `work`
+per record. The fifth substitutes eight synthetic v3 Cancel-only records
+among 256, exercising re-sync. Each plan observes the starting size; schedule
+then grows it by one each time. Outside the timed calls, compare the probe's
+storage totals and every receipt with the serial `storage` command. Verify
+`ready` on attach. No cache clearing or concurrent scheduling here.
+
+| Starting history | Plan before → after | Acceptance before → after | Through attach before → after |
+| --- | --- | --- | --- |
+| Empty | 12.92 / 15.97 → 13.33 / 19.34 | 77.73 / 91.38 → 74.98 / 95.62 | 189.18 / 197.26 → 191.70 / 209.21 |
+| 256 | 17.65 / 18.52 → 16.12 / 19.36 | 80.30 / 91.09 → 77.39 / 86.41 | 193.59 / 203.94 → 191.50 / 204.22 |
+| 2,048 | 46.95 / 50.59 → 36.70 / 50.36 | 143.03 / 159.84 → 118.39 / 132.84 | 254.20 / 271.40 → 234.79 / 245.67 |
+| 2,048 with logs and work | 78.87 / 89.95 → 56.61 / 61.58 | 204.09 / 222.12 → 158.03 / 168.18 | 316.99 / 333.51 → 271.73 / 283.06 |
+| 256 including eight Cancels | 17.82 / 27.42 → 15.68 / 27.58 | 83.04 / 97.05 → 73.39 / 80.55 | 198.74 / 218.84 → 188.59 / 200.40 |
+
+**Why two readers:** a separate interleaved 20-pair Mac experiment on the
+2,048 log/work fixture measured median plan 77.87 ms before, 71.90 with
+redundant metadata checks removed, 56.46 with two readers. In the final
+comparison above, median plan fell 28% and acceptance 23% on that fixture.
+This is still linear in history and tree size. Keep the [worker subprocesses](../specifications/fleet.md#local-placement-cost-and-failure-assumptions):
+a task cancellation cannot interrupt arbitrary synchronous worker I/O.
+
+Additional checks with alternating binary order on the same throwaway home:
+
+- Some small-history tails above got worse. In 100 more Mac pairs, empty
+  plan was 12.91 / 17.08 → 12.73 / 16.40; with 256 logs and workspaces
+  20.53 / 25.73 → 18.66 / 24.06. No clear empty-history improvement.
+  With 2,048 logs and workspaces, 20 pairs with `BLOOD_THREADS=1` gave
+  78.54 / 93.73 → 72.64 / 81.97. Twenty batches of eight concurrent
+  `__fleet` v5 probes against that same history with default thread settings
+  took 247.83 / 257.75 → 199.35 / 209.06 per batch. Replies matched.
+- Separate check in fresh two-CPU Ubuntu 24.04 ARM64 Apple Containers using
+  the previous fleet binary and this build. Shell `date +%s%N` around
+  `taskset` + `plan` (wall clock, not the Python monotonic harness), 100
+  pairs, byte-identical plans. An intermediate build showed a 10 ms exit
+  poll tail on two CPUs (2,048 logs/work p95 9.80 → 16.44). Blood's
+  `io_wait_within_posix` can sleep up to `RUN_EXIT_POLL_NS` after pipe EOF.
+  With a single 100 µs initial wait, a fresh run gave 9.68 / 10.62 →
+  6.18 / 6.80 on two CPUs and 20.20 / 22.94 → 9.01 / 10.48 pinned to one.
+  Empty on two CPUs was 0.88 / 0.98 → 0.89 / 0.99. Timing varies with exit
+  races and host load; this is not evidence of a general sub-ms budget.
+
+Mac SHA-256 before `c29f9fb6fe3f9afe49874d838f26910c714df09896f931c850428f65996ec76c`,
+after `157ce4af4a4f1ef44628a2e20f35f394791db03484fc39829b8af429d3323a41`.
+Linux ARM64 spot check before `6fcf1d1f1f6cebb7621e00563c5d30a13d0bfea20f91cf1e336288268b5fbb4a`,
+after `74a6a54ca689753c2fb9e1137d023723066d38c45764916b17d497d495e408c7`.
+No sustained load, spinning disk, physical fleet, large workspace trees or
+bounds across controllers. See [safety checks](../readiness.md#local-history-scans).
+
+## Concurrent inventory results, 2026-12-23
 
 Apple M5 Pro, 18 CPUs, 64 GiB, macOS 27.2.1 arm64, Python 3.15.3,
 Blood 0.0.19. One serial run per binary, baseline first. **Milliseconds,

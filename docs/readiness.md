@@ -13,7 +13,7 @@ protocol or runtime require rerunning relevant checks.
 | Execution and storage | [Verified transfer](specifications/fleet.md), [bounded logs and objects](#bounded-logs-and-objects), [attempt storage admission](#attempt-storage-admission), [dispatch faults](#dispatch-sync-cuts) | Isolation, native free-space checks, enforced workspace limits, retention that preserves live attempts and submission bindings, real volume exhaustion and recovery |
 | Identity and delegation | Pinned node and dispatch IDs, loopback access controls, [bounded lab transport](#control-exchanges) | Reviewed post-quantum authentication and transport, enrollment, revocation and least-authority agent grants; never substitute random tags for authentication |
 | Operations | Local CLI, [fleet health](#fleet-health), [diagnosis](#read-only-diagnosis) and [monitor checks](#saved-fleet-monitors) | Longer fleet monitoring under load, clean upgrade/rollback and recovery drills |
-| Release and performance | [Local release checks](#local-release-candidates), [bounded CLI and scheduling measurements](evidence/budgets.md), [three-platform fault drill](evidence/soak.md) | Native x86-64 evidence, independent reproducibility, authenticated provenance, sustained fault and load runs against [budgets](architecture.md) |
+| Release and performance | [Local release checks](#local-release-candidates), [bounded CLI and scheduling measurements](evidence/budgets.md), [local history scans](#local-history-scans), [three-platform fault drill](evidence/soak.md) | Native x86-64 evidence, independent reproducibility, authenticated provenance, sustained fault and load runs against [budgets](architecture.md) |
 
 ## Release review — 2026-12-23
 
@@ -79,6 +79,39 @@ access. Its output identifies the exact binaries tested. Use disposable state;
 never corrupt, stop or replace an operator's nodes to exercise a failure path.
 Do not report skipped gates as passing. Record the platform, workload, failure
 injection, expected result, observed result and remaining limits for each drill.
+
+## Local history scans
+
+2026-12-23, Blood 0.0.19. [Placement protocol and failure assumptions](specifications/fleet.md#local-placement-cost-and-failure-assumptions).
+The minimum checks passed, including `python3 -u tests/fleet.py --build`
+(232.7 s), 49 native tests each on macOS 27.2.1 ARM64 and Ubuntu 24.04
+ARM64, **translated** Linux x86-64 for the fleet. Mac native tests and the
+admission drill also passed with `BLOOD_THREADS=1`.
+
+- [Accounting](../src/storage_tests.blood) compared merging two scans to
+  serial accounting for 225 pairs of live floors and byte sizes, including
+  saturation. A missing read after a successful stat failed. In a 256-directory
+  fixture a Cancel at either end withheld usage on either file or directory
+  sync failure. No partial counts. The existing Linux sync cuts still passed.
+- On both ARM64 systems the [CLI drill](../tests/admission.py) counted two
+  pending attempts across 257 mixed-version records. Damage at both ends
+  reported the first path in listing order; fixing only the first still
+  refused a start. An exclusive admission lock stalled a local probe: unavailable
+  after about ten seconds, no binding. A shared lock then allowed a probe and
+  binding but delayed start. Growing a workspace by a sparse GiB before release
+  blocked that start. Removing the pad and replaying the key did not launch.
+- [Exit checks](../src/target_tests.blood) rejected a reply followed by EOF
+  and either delayed exit 7 or a stall. Separately on Mac, holding the shared
+  admission lock throughout a real local keyed start caused timeout at 60.045 s.
+  No attempt directory; replay returned the original unconfirmed ID.
+
+[Local timings and reproduction](evidence/budgets.md#local-history-2026-12-23):
+2,048 successful records with tiny logs and empty workspaces, median Mac
+plan 78.87 → 56.61 ms and acceptance 204.09 → 158.03 ms. **Still above 1 ms**
+even for empty history. The pure decision alone was about 41 ns. No change
+to worker authority or persistence. Two readers can increase instantaneous
+I/O; still a full scan per observation, not a snapshot against concurrent
+writes. No sustained pressure, real power loss or native x86-64 evidence.
 
 ## Saved fleet monitors
 

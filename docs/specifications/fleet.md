@@ -90,6 +90,36 @@ report. Ignore additional JSON fields within v1. Wall clocks can move;
 observations are neither leases nor freshness guarantees. This is not an
 integrity scan, execution result or continuous monitor.
 
+### Local placement cost and failure assumptions
+
+Even with a single local member, keep the timed `__fleet` exchanges. A
+synchronous worker can block on an identity or admission lock or in filesystem
+I/O. A scoped task timeout that still joins the blocked task is not a
+substitute. Use the same typed worker, process environment, request and reply
+checks as before. After EOF a short initial wait can catch prompt local
+worker exit before the ordinary exit poll. Require EOF **and** successful
+exit within the original 10-second probe or 60-second start budget. Neither
+wait renews the deadline. Abort on exchange failure; do not try again in
+process.
+
+Each scan still validates every published record, including older versions,
+and samples logs and workspaces only after the corresponding record. Under
+the existing lock a single metadata lookup can check both presence and type;
+only a missing name means absent. A failed read after observing a file is
+an error. No cross-scan cache, skipped Cancel barriers or assumption that
+terminal workspaces stop changing. A managed start always makes a separate
+observation under exclusive admission, even immediately after a local probe.
+No persistence or wire change.
+
+At 256 or more home entries a worker may split its one directory listing
+in two under the same lock. The halves visit disjoint attempts; independent checks
+and Cancel re-syncs can overlap. Join both before returning, prefer the first
+error in listing order, and combine only complete counts with saturating
+byte totals. Never sum remaining capacity. At most two readers per worker
+exchange (16 across one eight-probe refresh), not a host-wide limit. Use the
+serial scan for small listings and single-CPU workers; resample CPU evidence
+at the normal admission point regardless of scan width.
+
 ## Worker-owned admission
 
 `marrow capacity` reads this worker home's policy; `capacity N` (1–1048576)

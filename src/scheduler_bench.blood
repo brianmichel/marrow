@@ -1,0 +1,15 @@
+namespace marrow
+
+// Time the real pure placement path, not discovery, transport, locks or persistence.
+pub fn bench_local_decision(mut b: std.perf.Bencher) -> u64 {
+    let member = Member { alias: "here", target: "local", identity: "0123456789abcdef0123456789abcdef0123456789abcdef" }
+    let offer = Offer { identity: member.identity.clone(), host: "lab", cpus: 2, active: 0, executable: true,
+        storage: .Some(storage_report(0, 0)), capabilities: ["macos", "arm64", "tool:sh"] }
+    let selected: u64 = 0
+    while b.step() {
+        offer.active = (1 - offer.active).black_box()
+        let row = evaluate(member, offer, [], Workspace {})
+        if choose([move row], "locality") is .Some(node) { selected += node.alias.len() }
+    }
+    selected
+}

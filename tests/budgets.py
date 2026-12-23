@@ -63,11 +63,12 @@ def idle_ui(binary, env):
         assert b'http://127.0.0.1:' in out
 
 
-def measure(binary, tmp):
+def measure(binary, tmp, local):
     print(platform.platform(), platform.machine(), platform.python_version(), 'CPUs:', os.cpu_count())
     print(binary.stat().st_size, 'bytes, SHA-256', hashlib.sha256(binary.read_bytes()).hexdigest())
     env = dict(os.environ, MARROW_HOME=str(tmp / 'ui'))
-    idle_ui(binary, env)
+    if not local:
+        idle_ui(binary, env)
 
     def cli(*args):
         return subprocess.run([binary, *args], env=env, capture_output=True, timeout=30, check=True).stdout
@@ -95,19 +96,33 @@ def measure(binary, tmp):
     record = cli('inspect', task)
     assert json.loads(record)['code'] == 0
 
-    for count in (0, 256, 2048):
-        home = tmp / f'local{count}'
+    histories = [('local', n) for n in (0, 256, 2048)]
+    if local:
+        histories.extend([('work', 2048), ('8 cancels', 256)])
+        cancelled = json.dumps(dict(json.loads(record), events=['Cancel'], code=130, elapsed_ms=None)).encode()
+    for label, count in histories:
+        home = tmp / f'{label}{count}'
         env['MARROW_HOME'] = str(home)
         cli('join', 'here', 'local')
         for i in range(count):
             attempt = home / f'1-{i}'
             attempt.mkdir(mode=0o700)
-            (attempt / 'attempt.json').write_bytes(record)
+            cancel = label == '8 cancels' and i < 8
+            (attempt / 'attempt.json').write_bytes(cancelled if cancel else record)
+            if label == 'work':
+                (attempt / 'output').write_bytes(b'ready\n')
+                (attempt / 'work').mkdir()
+        if local:
+            usage = json.loads(cli('storage'))
+            assert usage['charged_bytes'] == count * (262144 + (6 if label == 'work' else 0))
+            assert usage['reserved_bytes'] == 0
         plans, accepted, complete = [], [], []
         for _ in range(SAMPLES):
             raw, duration = timed('plan', *command)
             plan = json.loads(raw)
             assert plan['selected']['alias'] == 'here' and plan['candidates'][0]['offer']['active'] == 0
+            if local:
+                assert plan['candidates'][0]['offer']['storage'] == usage
             plans.append(duration)
         for _ in range(SAMPLES):
             start = time.monotonic_ns()
@@ -115,10 +130,18 @@ def measure(binary, tmp):
             accepted.append(duration)
             assert cli('attach', task.strip()) == b'ready\n'
             complete.append(time.monotonic_ns() - start)
-        report(f'local plan {count}', plans)
-        report(f'local schedule {count}..{count+SAMPLES-1}', accepted)
-        report(f'local through attach {count}..{count+SAMPLES-1}', complete)
+            if local:
+                entry = json.loads(cli('explain', task.strip()))
+                assert entry['acknowledged'] and entry['plan']['selected'] == plan['selected']
+                offer = entry['plan']['candidates'][0]['offer']
+                assert offer['active'] == 0 and offer['storage'] == usage
+                usage = json.loads(cli('storage'))
+        report(f'{label} plan {count}', plans)
+        report(f'{label} schedule {count}..{count+SAMPLES-1}', accepted)
+        report(f'{label} through attach {count}..{count+SAMPLES-1}', complete)
 
+    if local:
+        return
     shim = tmp / 'container'
     shim.write_text(SHIM)
     shim.chmod(0o700)
@@ -182,5 +205,7 @@ if __name__ == '__main__':
         raise SystemExit('Run without Python -O')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=Path, nargs='?', default='./marrow')
+    parser.add_argument('--local', action='store_true', help='only local CLI, including workspace and Cancel history')
+    options = parser.parse_args()
     with tempfile.TemporaryDirectory() as root:
-        measure(parser.parse_args().binary.resolve(), Path(root))
+        measure(options.binary.resolve(), Path(root), options.local)

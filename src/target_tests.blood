@@ -130,3 +130,17 @@ test "only a pinned v5 probe can return a bounded inventory issue instead of an 
         }
     }
 }
+
+test "control_output still requires successful local exit after stdout EOF" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live } {
+        let cmd = std.sys.command("/bin/sh")
+        cmd.args = ["-c", "printf reply; exec 1>&-; /bin/sleep 0.05; exit 7"]
+        cmd.timeout_ns = 2000000000
+        let failed = try control_output(cmd, "", MAX_REQUEST, true)
+        assert failed is .Err(std.sys.IoError { kind: .Denied, .. })
+        cmd.args = ["-c", "printf reply; exec 1>&-; exec /bin/sleep 5"]
+        cmd.timeout_ns = 200000000
+        let stalled = try control_output(cmd, "", MAX_REQUEST, true)
+        assert stalled is .Err(std.sys.IoError { kind: .TimedOut, .. })
+    }
+}

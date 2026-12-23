@@ -85,9 +85,7 @@ priv fn slot_count(value: str) -> u64 fails { std.sys.IoError } {
 
 priv fn worker_ceiling(root: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
     let path = "$root/capacity.json"
-    if !std.sys.Fs.exists(path)? { return 0 }
-    if std.sys.Fs.stat(path)?.kind != .File { fail std.sys.io(.Invalid, path) }
-    let saved = read_json<Capacity>(path)?
+    let .Some(saved) = read_json_if_present<Capacity>(path)? else { return 0 }
     if saved.version != 1 || saved.ceiling > MAX_SLOTS { fail std.sys.io(.Invalid, path) }
     sync_record(path)?
     saved.ceiling
@@ -107,8 +105,12 @@ priv fn capacity(root: str, args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } 
     std.sys.Stdio.write_out(if value == 0 { "auto\n" } else { "$value\n" })?
 }
 
+priv fn observed_cpus(cpus: u64) -> u64 needs { std.sys.Fs } {
+    if std.os.target() == .Linux { linux_cpus(cpus) ?? 1 } else { cpus }
+}
+
 priv fn inspect_node(root: str, identity: str, req: FleetRequest, cpus: u64) -> Offer
-    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError } {
     let info = host_info()
     let capabilities: Vec<str> = [if info.platform == "macOS" { "macos" } else { "linux" }, info.arch.clone()]
     let tools: Vec<str> = ["sh", "git", "python3", "node", "clang", "swift", "blood", "docker", "nvidia-smi"]
@@ -122,7 +124,7 @@ priv fn inspect_node(root: str, identity: str, req: FleetRequest, cpus: u64) -> 
         if std.sys.which(tool, .AllowScripts) is .Some(_) { capabilities.push("tool:$tool") }
     }
     if std.sys.Fs.exists("/dev/nvidia0") ?? false { capabilities.push("gpu:nvidia") }
-    let usage = worker_usage(root)?
+    let usage = inventory_usage(root, cpus)?
     let hits: Vec<str> = []
     for file in req.workspace.inputs {
         if !hits.contains(file.digest) && cached(root, file) { hits.push(file.digest.clone()) }
@@ -134,7 +136,7 @@ priv fn inspect_node(root: str, identity: str, req: FleetRequest, cpus: u64) -> 
             ((!program.contains("/") || program.starts_with("/")) && std.sys.which(program, .AllowScripts) is .Some(_))
     }
     let ceiling = worker_ceiling(root)?
-    let observed = if std.os.target() == .Linux { linux_cpus(cpus) ?? 1 } else { cpus }
+    let observed = observed_cpus(cpus)
     Offer { identity: identity.clone(), host: info.hostname.clone(), capabilities: move capabilities,
         cpus: observed, ceiling, active: usage.active,
         storage: .Some(usage.storage), hits: move hits, executable }
@@ -206,7 +208,7 @@ priv fn valid_request(req: FleetRequest) -> bool {
     req.file is .None && req.data.is_empty()
 }
 
-priv fn pinned_probe(req: FleetRequest, cpus: u64) -> FleetReply needs { std.sys.Fs, std.sys.Env } {
+priv fn pinned_probe(req: FleetRequest, cpus: u64) -> FleetReply needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } {
     let root = root_dir(false) catch {
         std.sys.IoError { .. } => return FleetReply { version: 1, issue: "invalid_identity" },
     }
@@ -224,7 +226,7 @@ priv fn pinned_probe(req: FleetRequest, cpus: u64) -> FleetReply needs { std.sys
 }
 
 priv fn worker(req: FleetRequest, cpus: u64) -> FleetReply
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError } {
     if !valid_request(req) { fail std.sys.io(.Invalid, "invalid fleet request") }
     if req.op == "probe" && req.version == 5 { return pinned_probe(req, cpus) }
     let root = root_dir(enrollment_probe(req))?
@@ -302,7 +304,7 @@ priv fn exchange(target: str, req: FleetRequest) -> FleetReply
     cmd.timeout_ns = if req.op == "probe" || req.op == "diagnose" { 10000000000 } else { TRANSPORT_NS }
     let body = std.json.encode(req)
     if body.len() > MAX_EXCHANGE { fail std.sys.io(.Invalid, "fleet request too large") }
-    let output = control_output(cmd, body, if req.op == "fetch" { MAX_EXCHANGE } else { MAX_REQUEST })?
+    let output = control_output(cmd, body, if req.op == "fetch" { MAX_EXCHANGE } else { MAX_REQUEST }, target == "local")?
     let reply = std.json.decode<FleetReply>(output) catch {
         std.json.Bad { .. } => fail std.sys.io(.Invalid, "bad fleet reply from $target"),
     }

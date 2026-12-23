@@ -42,3 +42,66 @@ test "account_attempt saturates oversize entries without consuming another live 
     assert usage.storage.reserved_bytes == MAX_LOG + SCRATCH
     assert usage.storage.remaining_bytes == 0 && !storage_fits(usage.storage, 0)
 }
+
+test "merge_usage agrees with serial accounting across history cuts" {
+    let floors: Vec<Option<u64>> = [.None, .Some(0), .Some(SCRATCH)]
+    let sizes: Vec<u64> = [0, MAX_LOG - 1, MAX_LOG, ATTEMPT_BUDGET, std.u64.MAX]
+    let empty = WorkerUsage { active: 0, storage: storage_report(0, 0) }
+    for first in floors {
+        for second in floors {
+            for log in sizes {
+                for work in sizes {
+                    let left = empty
+                    let right = empty
+                    account_attempt(mut left, log, 0, first)
+                    account_attempt(mut right, 0, work, second)
+                    let merged = merge_usage(left, right)
+                    account_attempt(mut left, 0, work, second)
+                    assert merged.active == left.active && merged.storage == left.storage
+                }
+            }
+        }
+    }
+}
+
+priv layer MissingOnRead: std.sys.Fs needs { std.sys.Fs } {
+    fn read_text(path: str) -> str fails { std.sys.IoError, std.Malformed } {
+        fail std.sys.io(.NotFound, path)
+    }
+    ..
+}
+
+test "record_if_present distinguishes an unpublished directory from a failed read" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        assert record_if_present(tmp.path())? is .None
+        std.sys.write_text(tmp.join("attempt.json")?, "{}")?
+        provide { MissingOnRead } {
+            let read = try record_if_present(tmp.path())
+            assert read is .Err(std.sys.IoError { kind: .NotFound, .. })
+        }
+    }
+}
+
+test "inventory_usage refuses a failed Cancel re-sync in either half" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path()
+        for i in 0..256 { std.sys.Fs.create_dir_mode("$root/1-${1000+i}", 0o700)? }
+        for id in ["1-1000", "1-1255"] {
+            let path = "$root/$id/attempt.json"
+            std.sys.write_text(path, std.json.encode(Record { version: 3, program: "true", events: [.Cancel], code: .Some(130) }))?
+            for directory in [false, true] {
+                provide { RejectSync(directory) } {
+                    let usage = try inventory_usage(root, 2)
+                    assert usage.is_err()
+                }
+            }
+            let usage = inventory_usage(root, 2)?
+            assert usage.active == 0 && usage.storage == storage_report(256 * ATTEMPT_METADATA, 0)
+            std.sys.Fs.remove(path)?
+        }
+    }
+}

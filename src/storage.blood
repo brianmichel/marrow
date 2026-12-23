@@ -47,12 +47,20 @@ priv fn account_attempt(mut usage: WorkerUsage, log: u64, workspace: u64, live_f
     usage.storage = storage_report(charged, reserved)
 }
 
-priv fn workspace_charge(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn merge_usage(a: WorkerUsage, b: WorkerUsage) -> WorkerUsage {
+    WorkerUsage { active: a.active + b.active, storage: storage_report(
+        a.storage.charged_bytes.saturating_add(b.storage.charged_bytes),
+        a.storage.reserved_bytes.saturating_add(b.storage.reserved_bytes)) }
+}
+
+priv fn workspace_charge(path: str) -> Option<u64> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(root) = stat_if_present(path)? else { return .None }
+    if root.kind != .Dir { fail std.sys.io(.Invalid, path) }
     let dirs: Vec<str> = [path.clone()]
     let total: u64 = 0
     loop {
         let dir = dirs.pop() catch { std.NotFound {} => break }
-        if std.sys.Fs.stat(dir)?.kind != .Dir { fail std.sys.io(.Invalid, dir) }
+        if dir != path && std.sys.Fs.stat(dir)?.kind != .Dir { fail std.sys.io(.Invalid, dir) }
         let listing = std.sys.Fs.list_lossless(dir)?
         if !listing.invalid.is_empty() { fail std.sys.io(.Invalid, "non-UTF-8 workspace name") }
         for entry in listing.entries {
@@ -62,7 +70,7 @@ priv fn workspace_charge(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.
             if info.kind == .Dir { dirs.push(move child) }
         }
     }
-    total
+    .Some(total)
 }
 
 // The wire type defaults absent lists to empty. Persisted manifests must not
@@ -89,28 +97,46 @@ priv fn active_workspace_floor(dir: str, managed: bool) -> u64 needs { std.sys.F
 // Caller holds admission.lock. Supervisors can finish during the scan; read the
 // record first so a terminal observation never precedes the final log write.
 priv fn worker_usage(root: str) -> WorkerUsage needs { std.sys.Fs } fails { std.sys.IoError } {
+    scan_attempts(root, std.sys.Fs.list(root)?)?
+}
+
+priv fn inventory_usage(root: str, cpus: u64) -> WorkerUsage
+    needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    let entries = std.sys.Fs.list(root)?
+    if entries.len() < 256 || std.tasks.Tasks.width() < 2 || observed_cpus(cpus) < 2 {
+        return scan_attempts(root, entries)?
+    }
+    // Join both readers under admission.lock. Report the first error in listing order.
+    let mid = entries.len() / 2
+    let (left, right) = all {
+        try scan_attempts(root, entries[0..mid]),
+        try scan_attempts(root, entries[mid..entries.len()]),
+    }
+    let a = match (left) { .Ok(value) => value, .Err(error) => fail error }
+    let b = match (right) { .Ok(value) => value, .Err(error) => fail error }
+    merge_usage(a, b)
+}
+
+priv fn scan_attempts(root: str, entries: [std.sys.DirEntry]) -> WorkerUsage needs { std.sys.Fs } fails { std.sys.IoError } {
     let usage = WorkerUsage { active: 0, storage: storage_report(0, 0) }
-    for entry in std.sys.Fs.list(root)? {
+    for entry in entries {
         if !valid_id(entry.name) { continue }
         let dir = "$root/${entry.name}"
         if entry.kind != .Dir { fail std.sys.io(.Invalid, dir) }
         let live = false
-        if std.sys.Fs.exists("$dir/attempt.json")? {
-            let record = load_record(dir)?
+        if record_if_present(dir)? is .Some(record) {
             live = record.code is .None
             if !live { sync_prelaunch_cancel(dir, record)? }
         } else if std.sys.Fs.exists("$dir/claimed")? { fail std.sys.io(.Invalid, dir) }
 
         let log: u64 = 0
-        if std.sys.Fs.exists("$dir/output")? {
-            let info = std.sys.Fs.stat("$dir/output")?
+        if stat_if_present("$dir/output")? is .Some(info) {
             if info.kind != .File { fail std.sys.io(.Invalid, "$dir/output") }
             log = info.len
         }
-        let managed = std.sys.Fs.exists("$dir/work")?
-        let workspace = if managed { workspace_charge("$dir/work")? } else { 0 }
-        let floor: Option<u64> = if live { .Some(active_workspace_floor(dir, managed)?) } else { .None }
-        account_attempt(mut usage, log, workspace, floor)
+        let workspace = workspace_charge("$dir/work")?
+        let floor: Option<u64> = if live { .Some(active_workspace_floor(dir, workspace is .Some(_))?) } else { .None }
+        account_attempt(mut usage, log, workspace ?? 0, floor)
     }
     usage
 }
