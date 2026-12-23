@@ -90,3 +90,31 @@ test "every reachable attempt transition agrees with the specification" {
     let machine = AttemptMachine { phase: .Pending }
     spec.conform(graph, mut machine, .{ name: "attempt" })
 }
+
+test "pristine_pending admits only the original v3 record, not histories replaying to pending" {
+    let histories: Vec<Vec<Event>> = [[]]
+    let events: Vec<Event> = [.Start, .Cancel, .Succeed, .Fail]
+    let first: u64 = 0
+    for _ in 0..3 {
+        let end = histories.len()
+        for i in first..end {
+            for event in events {
+                let next = histories[i].clone()
+                next.push(event)
+                histories.push(move next)
+            }
+        }
+        first = end
+    }
+    assert histories.len() == 85
+    let versions: Vec<u8> = [1, 2, 3]
+    let times: Vec<Option<u64>> = [.None, .Some(0)]
+    for version in versions {
+        for i in 0..histories.len() {
+            for elapsed_ms in times {
+                let record = Record { version, program: "sh", events: histories[i].clone(), code: .None, elapsed_ms }
+                assert pristine_pending(record) == (version == 3 && i == 0 && elapsed_ms is .None)
+            }
+        }
+    }
+}

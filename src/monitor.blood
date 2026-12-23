@@ -67,6 +67,7 @@ priv fn request_cancel(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } 
     let row = observe_attempt(dir, "")?
     if row.state == "unsupervised" { fail std.sys.io(.Denied, "supervisor lost; work may still be running") }
     if row.record.code is .None { std.sys.Fs.write_atomic("$dir/cancel", "")? }
+    else { sync_prelaunch_cancel(dir, row.record)? }
 }
 
 priv fn demo(root: str) -> str

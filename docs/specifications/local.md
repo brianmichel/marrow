@@ -79,6 +79,47 @@ outlive its supervisor: reserve its slot, never signal a stored PID and never
 launch a replacement. The protocol does not detect a hung holder or guarantee
 that a supervisor starting up will reach its claim.
 
+## Explicit cancellation before claim
+
+`marrow cancel ID` can settle a published, **unclaimed** v3 attempt even if
+its submitter died before spawning the supervisor. This is a competing
+Cancel event, not a judgment about supervisor liveness. A scheduled command
+still goes through the original identity and dispatch checks. No changes to
+receipts, keys, reservations or the wire format. Dashboard and console
+requests remain marker-only. Diagnosis never triggers cancellation.
+
+Assume the [persistence contract](persistence.md), matching writers and no
+rollback, deletion, out-of-band changes or broken locks. A v3 supervisor
+must take `supervisor.lock` exclusively **before** reading the record, claim
+exclusively and persist Start before any workload effect. Hence an intact
+initial record under that lock is positive evidence of no launch. A delayed
+supervisor must reject a terminal record, even if it was spawned earlier.
+
+1. For a pending v3 CLI cancellation take the existing admission lock
+   exclusively, then try the per-attempt exclusive supervisor lock without
+   waiting. Admission serializes with the submitter's spawn-error write,
+   duplicate cancels, probes and managed starts. Supervisors never need
+   admission. If the supervisor lock is busy, use the normal marker path;
+   Start may already have won. Other lock errors fail the operation.
+2. Under both locks reread the record. Only settle the exact current v3
+   initial encoding: valid program and optional name, empty events, no code,
+   elapsed time or issue. Require no claim, an empty regular log and no
+   results. Refuse inconsistent evidence. A terminal record wins; never turn
+   an observed Start, abandoned claim, damaged record, legacy format or a
+   timeout into a terminal cancellation. Legacy and active requests retain
+   their existing marker semantics; known supervisor loss remains an error.
+3. Persist the existing v3 `[Cancel]`, code 130, before releasing the locks.
+   On failure before rename the attempt can remain pending (a racing
+   supervisor may have failed to take the lock), or still start later. A
+   failure after rename can leave the terminal outcome visible. Repeating
+   cancel and counting this slot as available require a successful re-sync
+   of such a record and its directory. A failed re-sync withholds admission.
+   No result of `cancel` alone proves that Start lost: inspect events.
+
+The bounded check covers event sequences up to length three and both race
+winners at the CLI boundary. It assumes serialized publication, not a proof
+of kernel locking, stable storage, workload termination or progress.
+
 ## Read-only diagnosis and following output
 
 `doctor [ID] [--json]` observes, never repairs. With no ID scan the union of

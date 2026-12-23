@@ -184,6 +184,62 @@ priv fn run_child(dir: str, args: Vec<str>, mut record: Record) -> u8
     }
 }
 
+priv fn pristine_pending(record: Record) -> bool {
+    if record.name is .Some(name) && !valid_label(name) { return false }
+    record.version == 3 && !record.program.is_empty() && !record.program.contains("\x00") &&
+        record.events.is_empty() && record.code is .None && record.elapsed_ms is .None && record.issue.is_empty()
+}
+
+priv fn save_prelaunch_cancel(dir: str, mut record: Record) needs { std.sys.Fs } fails { std.sys.IoError } {
+    record.events.push(.Cancel)
+    record.code = .Some(130)
+    save(dir, record)?
+}
+
+priv fn sync_prelaunch_cancel(dir: str, record: Record) needs { std.sys.Fs } fails { std.sys.IoError } {
+    // A prior directory sync can have failed after the replacement became visible.
+    if record.version == 3 && record.events.len() == 1 && record.events[0] == .Cancel {
+        sync_record("$dir/attempt.json")?
+    }
+}
+
+priv fn cancel_pending(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$dir/supervisor.lock"
+    let fd = std.sys.Fs.open(path, .ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let lock = std.sys.Fs.stat_fd(fd)?
+    if lock.kind != .File || lock.len != 0 { fail std.sys.io(.Invalid, path) }
+    std.sys.Fs.lock(fd, .ExclusiveNonBlocking) catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => return request_cancel(dir)?,
+        _ => ?,
+    }
+    // A competing supervisor or canceller could have won since the first read.
+    let record = load_record(dir)?
+    if record.code is .Some(_) { return sync_prelaunch_cancel(dir, record)? }
+    let log = std.sys.Fs.stat("$dir/output")?
+    let encoded = std.sys.Fs.read_text("$dir/attempt.json") catch {
+        std.Malformed {} => fail std.sys.io(.Invalid, dir),
+        _ => ?,
+    }
+    if !pristine_pending(record) || encoded != std.json.encode(record) ||
+        std.sys.Fs.exists("$dir/claimed")? || std.sys.Fs.exists("$dir/results.json")? || log.kind != .File || log.len != 0 {
+        fail std.sys.io(.Denied, "attempt is not pristine and unclaimed")
+    }
+    save_prelaunch_cancel(dir, mut record)?
+}
+
+priv fn cancel_attempt(root: str, dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.stat(dir)?.kind != .Dir { fail std.sys.io(.Invalid, dir) }
+    let record = load_record(dir)?
+    if record.version != 3 || phase_of(record) != .Pending || std.sys.Fs.exists("$dir/claimed")? {
+        return request_cancel(dir)?
+    }
+    // The submitter can still write a spawn failure until it releases admission.
+    let path = "$root/admission.lock"
+    if std.sys.Fs.stat(path)?.kind != .File { fail std.sys.io(.Invalid, path) }
+    std.sys.Fs.with_lock(path, .Exclusive) { cancel_pending(dir)? }?
+}
+
 priv fn supervise(root: str, dir: str, args: Vec<str>)
     needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let record = load_record(dir)?
@@ -194,10 +250,7 @@ priv fn supervise(root: str, dir: str, args: Vec<str>)
     std.sys.Fs.create_dir_mode("$dir/claimed", 0o700)?
     sync_path(dir)?
     if std.sys.Fs.exists("$dir/cancel")? {
-        record.events.push(.Cancel)
-        record.code = .Some(130)
-        save(dir, record)?
-        return
+        return save_prelaunch_cancel(dir, mut record)?
     }
     record.version = 3
     record.events.push(.Start)

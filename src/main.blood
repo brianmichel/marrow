@@ -32,7 +32,7 @@ Marrow · task execution
   marrow inspect ID                Print the event record as JSON
   marrow logs ID                   Print combined stdout and stderr
   marrow attach ID                 Follow from the beginning and return the exit code
-  marrow cancel ID                 Request cancellation of the process group
+  marrow cancel ID                 Cancel before launch or request a group stop
 
 Runs trusted commands as you, in this directory. No sandbox.
 
@@ -256,7 +256,7 @@ priv fn cli(args: Vec<str>, direct: bool = false) -> u8
                 return 0
             }
             if verb == "cancel" {
-                request_cancel(dir)?
+                cancel_attempt(root, dir)?
                 return 0
             }
         }

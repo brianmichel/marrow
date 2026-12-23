@@ -7,7 +7,7 @@ protocol or runtime require rerunning relevant checks.
 
 | Gate | Evidence so far | Still required |
 | --- | --- | --- |
-| Dispatch and recovery | [Fleet run](evidence/fleet.md), [submission faults](../tests/submissions.py), [handoff model](../src/target_tests.blood), [startup and supervisor loss](#read-only-diagnosis), [dispatch sync cuts](#dispatch-sync-cuts), [offline controller restore](#offline-controller-restore), [contended recovery](evidence/soak.md) | Recovery after startup loss, hung supervisors, power-loss ordering, complete worker backup and fenced recovery, safe operator reconciliation |
+| Dispatch and recovery | [Fleet run](evidence/fleet.md), [submission faults](../tests/submissions.py), [handoff model](../src/target_tests.blood), [startup and supervisor loss](#read-only-diagnosis), [dispatch sync cuts](#dispatch-sync-cuts), [offline controller restore](#offline-controller-restore), [contended recovery](evidence/soak.md), [explicit pre-claim cancellation](#pre-claim-cancellation) | Recovery after claim or ambiguous startup, hung supervisors, power-loss ordering, complete worker backup and fenced recovery, safe operator reconciliation |
 | Placement and capacity | [Bounded scheduler](../src/scheduler_tests.blood), [worker ceilings and stale probes](#worker-admission), [64 one-slot rounds per platform](evidence/soak.md) | Resource pressure, changing CPU quotas, longer runs and larger fleets |
 | Replicated control | [Authority boundary](adr/0002-fleet-authority.md), [fixed-quorum core and models](#replicated-control-models) | Verify configuration changes and broader message schedules; implement and test durable state, snapshot installation and target fencing before HA claims |
 | Execution and storage | [Verified transfer](specifications/fleet.md), [bounded logs and objects](#bounded-logs-and-objects), [dispatch faults](#dispatch-sync-cuts) | Isolation, aggregate history and workspace limits, retention that preserves live attempts and submission bindings, sustained volume exhaustion and recovery |
@@ -43,6 +43,49 @@ access. Its output identifies the exact binaries tested. Use disposable state;
 never corrupt, stop or replace an operator's nodes to exercise a failure path.
 Do not report skipped gates as passing. Record the platform, workload, failure
 injection, expected result, observed result and remaining limits for each drill.
+
+## Pre-claim cancellation
+
+2026-12-23, Blood 0.0.19. [Protocol and assumptions](specifications/local.md#explicit-cancellation-before-claim).
+A published attempt stranded before supervisor spawn occupied a slot even
+when the operator asked to cancel: only the missing supervisor could act on
+that marker. An explicit CLI cancellation can now commit Cancel/130 for a
+pristine unclaimed v3 record under admission and supervisor locks. This is
+not automatic recovery, relaunch, proof of failure or a way to release a key.
+
+- The [record check](../src/attempt_tests.blood) compared 510 cases: 85 event
+  lists of length 0–3 × versions 1–3 × absent or zero elapsed time, otherwise
+  initial fields. Only the empty v3 history with no elapsed time qualified.
+  The existing attempt model checks all 24 state/event pairs. Neither models
+  filesystem locks, process lifetime or torn storage.
+- On both native ARM64 platforms the [CLI drill](../tests/persistence.py)
+  preserved pending records on inconsistent evidence and a 16-byte write
+  limit. Four concurrent cancels produced one Cancel; a delayed supervisor
+  could not launch. A busy supervisor lock left only a request marker.
+  Holding admission while a real supervisor completed left Start/Succeed
+  and one workload effect intact when cancellation resumed.
+- On Linux ARM64, `strace` killed the worker at pending directory sync.
+  `doctor` still reported unclaimed and the one slot stayed occupied until
+  explicit cancellation. The original ID refused another start, a delayed
+  supervisor failed, no effect appeared and a fresh task ran. Injected EIO
+  and SIGKILL at each of the two Cancel barriers left pending before rename
+  or Cancel visible after. Failing either subsequent re-sync blocked duplicate
+  acknowledgement, probe and managed start. Fresh processes recovered after
+  the faults were removed. These cuts are not a simulated disk rollback.
+- On macOS ARM64 a separate 64-round sample raced two CLI cancels against
+  one supervisor for each synthetic pending attempt (`sh` appending a marker).
+  47 ended with only Cancel, no claim or effect; 17 recorded Start, Cancel,
+  Fail. Reinvoking each supervisor failed without changing the result. The
+  [transport shim](../tests/submissions.py) refused a foreign dispatch and a
+  changed worker identity. With the original pins the cancel succeeded and
+  replay returned the original keyed ID and untouched unconfirmed receipt.
+
+No settlement for an abandoned claim or started work. If cancellation itself
+fails before publishing, startup can still proceed or the attempt can remain
+stranded. Each offer and managed admission re-syncs all v3 Cancel-only
+records; the cost grows with that history. This assumes intact private state,
+matching writers and reliable filesystem locking and sync. No power-loss,
+rollback, hung-holder, real partition or native x86-64 evidence.
 
 ## Local release candidates
 

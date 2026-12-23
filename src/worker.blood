@@ -118,7 +118,9 @@ priv fn inspect_node(root: str, identity: str, req: FleetRequest, cpus: u64) -> 
     if std.sys.Fs.exists("/dev/nvidia0") ?? false { capabilities.push("gpu:nvidia") }
     let active: u64 = 0
     for id in attempt_ids(root)? {
-        if load_record("$root/$id")?.code is .None { active += 1 }
+        let record = load_record("$root/$id")?
+        if record.code is .None { active += 1 }
+        else { sync_prelaunch_cancel("$root/$id", record)? }
     }
     let hits: Vec<str> = []
     for file in req.workspace.inputs {

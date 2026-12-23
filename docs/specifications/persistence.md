@@ -37,7 +37,10 @@ unreferenced staging files or an incomplete reservation.
   validated worker evidence before confirming and persists the acknowledgement
   on the controller. Confirmation means a matching record exists, **not**
   that the supervisor started. A failed pending publication can leave a
-  reserved slot and no supervisor.
+  reserved slot and no supervisor. Only [explicit pre-claim cancellation](local.md#explicit-cancellation-before-claim)
+  may settle that narrow case, using the same durable record writer. Re-sync
+  a visible v3 Cancel-only terminal record and its directory before duplicate
+  CLI acknowledgement or treating the slot as available in an offer or start.
 - Under the supervisor lock persist the exclusive `claimed` entry, then Start,
   before launching the workload. Persist subsequent event replacements with
   the same barriers. A failure here need not reach the already detached
@@ -50,7 +53,7 @@ use the staged control writer to surface storage errors. Check file sync on
 fresh input copies, fetch destinations and [logs](local.md#bounded-capture)
 before reporting success. This does not sync all ancestor entries, re-flush
 verified hits or establish a durable snapshot across files. Cancellation
-requests and inventory snapshots are also outside the control-record guarantee.
+request markers and inventory snapshots are also outside the control-record guarantee.
 No physical power-loss proof, recovery from media
 failure, protection against lying storage, or exactly-once external effects.
 Treat storage errors as requiring investigation, not evidence of nonexecution.

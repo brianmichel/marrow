@@ -45,6 +45,7 @@ def build(suffix, release_compiler):
     print(run('python3', ROOT / 'tests/transport.py', BIN).decode().strip())
     print(run('python3', ROOT / 'tests/admission.py', BIN).decode().strip())
     print(run('python3', ROOT / 'tests/doctor.py', BIN).decode().strip())
+    print(run('python3', ROOT / 'tests/persistence.py', BIN).decode().strip())
     print(run('python3', ROOT / 'tests/storage.py', BIN).decode().strip())
     name = 'marrow-builder-' + suffix
     tools = ROOT / '.tools'

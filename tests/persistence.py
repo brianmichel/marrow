@@ -1,5 +1,7 @@
 """Bounded storage faults against the real CLI. --trace requires native Linux strace."""
 import argparse
+import concurrent.futures
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -14,6 +16,94 @@ def limited_file():
     # Only the child gets a tiny file limit. Never exhaust the host filesystem.
     signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
     resource.setrlimit(resource.RLIMIT_FSIZE, (16, 16))
+
+
+def pending_attempt(home):
+    directory = home / '1-2'
+    directory.mkdir()
+    (directory / 'output').touch()
+    record = directory / 'attempt.json'
+    record.write_text('{"version":3,"program":"sh","events":[],"code":null,"name":"test","elapsed_ms":null,"issue":""}')
+    return record
+
+
+def cancel_checks(binary, tmp, cli, command):
+    supervisor = ['__supervise', '1-2', *command]
+    home = tmp / 'cancel'
+    cli(home, 'capacity', '1')
+    cli(home, 'join', 'here', 'local')
+    record = pending_attempt(home)
+    initial = record.read_text()
+    assert 'full' in cli(home, 'nodes')
+    for change in [dict(version=2), dict(events=['Fail']), dict(elapsed_ms=0), dict(code=0), dict(name=''),
+                   dict(program=''), dict(extra=True), dict(issue='log_io'), dict(events=['Start'])]:
+        record.write_text(json.dumps(dict(json.loads(initial), **change), separators=(',', ':')))
+        before = record.read_bytes()
+        # Legacy or already started requests can leave markers, never a new terminal record.
+        marker = record.parent / 'cancel'
+        cli(home, 'cancel', '1-2', ok=change in [dict(version=2), dict(events=['Start'])])
+        assert record.read_bytes() == before
+        if marker.exists():
+            marker.unlink()
+    record.write_text(initial)
+    for name in ['output', 'results.json', 'supervisor.lock']:
+        path = record.parent / name
+        path.write_text('unexpected')
+        cli(home, 'cancel', '1-2', ok=False)
+        assert record.read_text() == initial
+        path.unlink()
+    cli(home, 'cancel', '1-2', ok=False)  # absent log
+    (record.parent / 'output').touch()
+    lock = record.parent / 'supervisor.lock'
+    lock.unlink(missing_ok=True)
+    lock.symlink_to(record)
+    cli(home, 'cancel', '1-2', ok=False)
+    lock.unlink()
+    lock.touch()
+    claim = record.parent / 'claimed'
+    claim.mkdir()
+    cli(home, 'cancel', '1-2', ok=False)
+    assert 'full' in cli(home, 'nodes') and record.read_text() == initial
+    claim.rmdir()
+    cli(home, 'cancel', '1-2', limit=True, ok=False)
+    assert 'full' in cli(home, 'nodes') and record.read_text() == initial
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        list(pool.map(lambda _: cli(home, 'cancel', '1-2'), range(4)))
+    assert json.loads(cli(home, 'inspect', '1-2')) == dict(json.loads(initial), events=['Cancel'], code=130)
+    cli(home, *supervisor, ok=False)
+    assert 'eligible' in cli(home, 'nodes') and not claim.exists() and not (home / 'effects').exists()
+    print('CANCEL ambiguous evidence refused; four cancels, one Cancel, delayed supervisor fenced')
+
+    home = tmp / 'busy'
+    cli(home, 'capacity', '1')
+    record = pending_attempt(home)
+    with (record.parent / 'supervisor.lock').open('w') as fd:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        cli(home, 'cancel', '1-2')
+        assert record.read_text() == initial and (record.parent / 'cancel').exists()
+    cli(home, *supervisor)
+    assert (record.parent / 'claimed').exists() and not (home / 'effects').exists()
+    assert json.loads(record.read_text())['events'] == ['Cancel']
+
+    home = tmp / 'start-wins'
+    cli(home, 'capacity', '1')
+    record = pending_attempt(home)
+    with (home / 'admission.lock').open('r') as fd:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        with subprocess.Popen([binary, 'cancel', '1-2'], env=dict(os.environ, MARROW_HOME=str(home))) as cancel:
+            try:
+                try:
+                    cancel.wait(timeout=.2)
+                    raise AssertionError('cancellation bypassed admission')
+                except subprocess.TimeoutExpired:
+                    pass
+                cli(home, *supervisor)
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            assert cancel.wait(timeout=5) == 0
+    assert json.loads(record.read_text())['events'] == ['Start', 'Succeed']
+    assert (home / 'effects').read_text() == 'ran\n'
+    print('RACE busy supervisor retained launch decision; Start won during admission wait, no stale overwrite')
 
 
 def check(binary, tmp, trace):
@@ -50,6 +140,7 @@ def check(binary, tmp, trace):
     cli(home, 'attach', task)
     assert (home / 'effects').read_text() == 'ran\n'
     print('WRITE file limit: no partial attempt or launch; fresh submission recovered')
+    cancel_checks(binary, tmp, cli, command)
     if not trace:
         return
 
@@ -163,6 +254,41 @@ def check(binary, tmp, trace):
     assert 'full' in cli(home, 'nodes')
     assert not (home / 'effects').exists() and not (home / '1-2/claimed').exists()
     print('STARTUP SIGKILL after pending rename: no launch; unknown, bounded attach and slot retained')
+
+    cli(home, 'cancel', '1-2')
+    assert 'eligible' in cli(home, 'nodes')
+    cli(home, '__supervise', '1-2', *command, ok=False)
+    cli(home, '__fleet', request=start, ok=False)
+    cli(home, 'cancel', '1-2')
+    assert json.loads(cli(home, 'inspect', '1-2'))['events'] == ['Cancel']
+    assert not (home / 'effects').exists() and not (home / '1-2/claimed').exists()
+    other = cli(home, 'schedule', '--', 'true')
+    cli(home, 'attach', other)
+    print('RECOVER explicit cancellation after SIGKILL freed one slot without launch or ID reuse')
+
+    for error in ('EIO', 'SIGKILL'):
+        for n in (1, 2):
+            home = tmp / f'cancel-{error}-{n}'
+            identity = json.loads(cli(home, '__fleet', request=probe))['offer']['identity']
+            record = pending_attempt(home)
+            fail_at(home, [pending, attempt], n, 'cancel', '1-2', error=error)
+            if n == 1:
+                assert not json.loads(record.read_text())['events']
+                assert json.loads(cli(home, '__fleet', request=probe))['offer']['active'] == 1
+            else:
+                assert json.loads(record.read_text())['events'] == ['Cancel']
+                resync = [attempt + '/attempt.json', attempt]
+                fresh = dict(start, identity=identity, id='2-2')
+                for cut in (1, 2):
+                    fail_at(home, resync, cut, 'cancel', '1-2', error='EIO')
+                    for request in [probe, fresh]:
+                        fail_at(home, worker[:3] + resync, 3 + cut, '__fleet', request=request, error='EIO')
+                assert not (home / '2-2').exists()
+            cli(home, 'cancel', '1-2')
+            assert json.loads(cli(home, '__fleet', request=probe))['offer']['active'] == 0
+            cli(home, '__supervise', '1-2', *command, ok=False)
+            assert not (home / 'effects').exists()
+    print('CANCEL EIO and SIGKILL around rename; failed file or directory re-sync withheld success, probe and start')
 
     def reserved(home):
         home.mkdir(mode=0o700)

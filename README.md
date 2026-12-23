@@ -206,6 +206,16 @@ to find the ID, `logs ID` for a snapshot, or `attach ID` to stream from the
 beginning and return the command's exit code. `cancel ID` requests a hard stop
 of the process group. Check `status ID` for the outcome.
 
+If `doctor ID` reports `unclaimed`, startup may be slow or have stopped.
+To **cancel**, not retry, use `marrow cancel ID` on the original controller
+and check `marrow inspect ID`. With matching workers, an intact unclaimed
+v3 attempt can be [cancelled before launch](docs/specifications/local.md#explicit-cancellation-before-claim)
+even if its supervisor never starts. Look for exactly `["Cancel"]` and exit
+130. A `Start` means work may already have had effects. On storage errors,
+check the worker before repeating `cancel`; the change may be visible despite
+the error. No key is released, and no claimed or started attempt is declared
+stopped just because a supervisor disappeared.
+
 The [local supervisor](docs/specifications/local.md) runs the exact argument
 vector in the submitting directory with your environment and no stdin. This is
 **not a sandbox**. Use an explicit shell for pipelines. The private history

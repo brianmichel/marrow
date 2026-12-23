@@ -95,6 +95,29 @@ sys.exit(p.returncode)
         assert receipt(task)['acknowledged'] == (mode == 'after')
         if mode == 'after':
             cli('reconcile', task)
+        if mode == 'before':
+            # Model the later arrival of a published reservation, without supervisor spawn.
+            original = receipt(task)
+            directory = home / 'remote' / task
+            directory.mkdir()
+            (directory / 'attempt.json').write_text('{"version":3,"program":"sh","events":[],"code":null,"name":null,"elapsed_ms":null,"issue":""}')
+            (directory / 'output').touch()
+            (directory / 'workspace.json').write_text(json.dumps(original['plan']['workspace']))
+            tag = directory / 'dispatch.json'
+            tag.write_text(json.dumps('0' * 48))
+            cli('cancel', task, ok=False)
+            tag.write_text(json.dumps(original['dispatch']))
+            identity = directory.parent / 'node-id-v1'
+            pin = identity.read_text()
+            identity.write_text('0' * 48)
+            cli('cancel', task, ok=False)
+            identity.write_text(pin)
+            assert not (directory / 'supervisor.lock').exists()
+            assert not json.loads(cli('inspect', task))['events']
+            cli('cancel', task)
+            assert json.loads(cli('inspect', task))['events'] == ['Cancel']
+            assert cli('lookup', mode) == cli(*request) == task and receipt(task) == original
+            print('PIN cancellation required the original identity and dispatch, retained key and unconfirmed receipt')
     assert launches.read_text() == 'once\n' * 3
     assert len(cli('placements').splitlines()) == 4
     print('RECOVERY lost reply confirmed; missing dispatch and mismatched tag never confirmed or relaunched')
