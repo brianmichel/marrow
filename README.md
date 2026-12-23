@@ -54,6 +54,14 @@ All requirements must match. By default `--policy locality` minimizes missing
 input bytes, then busy slots as a fraction of capacity. `--policy spread`
 reverses those priorities. Ties go to the first alias alphabetically.
 
+On the worker, run `marrow capacity 2` to cap managed work at two slots in
+that `MARROW_HOME`, across all controllers. `marrow capacity` shows the
+setting; `marrow capacity auto` restores the CPU-based default. `join --slots`
+can only lower the number available to one controller. Lowering capacity
+never stops accepted work. Explicit `run` and `demo` still count toward load
+but can start even when full. Upgrade workers before controllers: older
+workers reject new probes and starts.
+
 - `nodes --json` refreshes inventory. `drain ALIAS` stops new placements,
   `resume ALIAS` restores them, and `leave ALIAS` removes the member.
 - `placements` lists scheduled IDs. `attach`, `logs`, `inspect`, `status` and
@@ -199,6 +207,7 @@ sh tests/smoke.sh ./marrow
 sh tests/supervision.sh ./marrow  # kills only its own throwaway supervisor
 sh tests/ui.sh ./marrow  # requires curl
 python3 tests/submissions.py  # concurrent clients and lost responses
+python3 tests/admission.py    # worker limits and stale starts; requires at least two CPUs
 python3 tests/persistence.py  # isolated file-size limit; Linux sync faults run in fleet --build
 # Optional, on a running disposable target:
 sh tests/target.sh container:marrow-lab ./marrow

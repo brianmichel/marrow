@@ -99,6 +99,21 @@ def check(binary, tmp, trace):
     fail_at(home, [r'\.', '@/node-id-v1', '@'], 3, '__fleet', request=probe, error='EIO')
     assert json.loads(cli(home, '__fleet', request=probe))['offer']['identity'] == saved
 
+    home = tmp / 'capacity'
+    cli(home, 'capacity', '1')
+    edit = [r'\.', '@/capacity.json', '@', r'@/\.capacity\.json\.blood-tmp-.*', '@']
+    fail_at(home, edit, 4, 'capacity', 'auto')
+    assert cli(home, 'capacity') == '1'
+    fail_at(home, edit, 5, 'capacity', 'auto', error='EIO')
+    identity = json.loads(cli(home, '__fleet', request=probe))['offer']['identity']
+    assert cli(home, 'capacity') == 'auto'
+    recovery = [r'\.', '@/node-id-v1', '@', '@/capacity.json', '@']
+    start = dict(version=3, op='start', id='1-2', identity=identity, dispatch='a' * 48, args=command)
+    fail_at(home, recovery, 4, '__fleet', request=probe, error='EIO')
+    fail_at(home, recovery, 5, '__fleet', request=start, error='EIO')
+    assert not (home / '1-2').exists()
+    print('CAPACITY failed edit before/after rename; failed recovery barriers withheld probe and admission')
+
     attempt = '@/1-2'
     pending = attempt + r'/\.attempt\.json\.blood-tmp-.*'
     worker = [r'\.', '@/node-id-v1', '@', r'\.', '@', attempt + r'/\.workspace\.json\.blood-tmp-.*',

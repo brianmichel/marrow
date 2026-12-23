@@ -1,0 +1,88 @@
+"""Exercise real worker admission and stale requests in one disposable two-CPU-or-larger home."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+def check(binary, home):
+    def cli(*args, request=None, code=0):
+        p = subprocess.run([binary, *args], env=dict(os.environ, MARROW_HOME=str(home)),
+                           input=json.dumps(request).encode() if request else None,
+                           capture_output=True, timeout=15)
+        assert p.returncode == code, (args, p)
+        return p.stdout.decode().strip()
+
+    def node():
+        return json.loads(cli('nodes', '--json'))['nodes'][0]
+
+    def stop(task):
+        cli('cancel', task)
+        cli('attach', task, code=130)
+
+    assert cli('capacity') == 'auto'
+    cli('capacity', '1048576')
+    cli('join', 'here', 'local', '--slots', '1')
+    assert node()['slots'] == 1
+    cli('leave', 'here')
+    cli('join', 'here', 'local')
+    row = node()
+    assert row['slots'] == row['offer']['cpus'] >= 2, row
+    assert cli('capacity', '2') == '2'
+    for invalid in ('0', '-1', '1.5', '1048577', '18446744073709551616'):
+        cli('capacity', invalid, code=1)
+    cli('__request', request=dict(version=1, args=['capacity', 'auto']), code=1)
+    assert cli('capacity') == '2'
+
+    first = cli('schedule', '--', 'sleep', '45')
+    original = cli('explain', first)
+    stale = json.loads(cli('plan', '--', 'true'))['candidates'][0]
+    assert stale['reason'] == 'eligible' and stale['slots'] == stale['offer']['ceiling'] == 2
+    assert stale['offer']['active'] == 1
+    cli('capacity', '1')
+    start = dict(op='start', identity=stale['offer']['identity'], args=['true'])
+    for version in (1, 2, 3):
+        start.update(version=version, id=f'1-{version}')
+        if version != 1:
+            start.update(dispatch='a' * 48, limit=1048576)
+        cli('__fleet', request=start, code=1)
+        assert not (home / start['id']).exists()
+    assert cli('explain', first) == original
+    assert json.loads(cli('schedule', '--', 'true', code=1))['selected'] is None
+    print('STALE lowering after probe blocked managed starts v1–3 without changing the original receipt')
+
+    cli('capacity', '2')
+    second = cli('schedule', '--', 'sleep', '45')
+    cli('capacity', '1')
+    assert node()['offer']['active'] == 2
+    manual = cli('run', '--', 'sleep', '45')
+    assert node()['offer']['active'] == 3
+    stop(first)
+    stop(second)
+    row = node()
+    assert row['reason'] == 'full' and row['slots'] == row['offer']['active'] == 1
+    stop(manual)
+    assert node()['reason'] == 'eligible'
+    cli('capacity', 'auto')
+    assert cli('capacity') == 'auto' and node()['slots'] == row['offer']['cpus']
+    print('LOWER accepted work preserved; explicit run bypassed but counted; terminal attempts freed slots')
+
+    policy = home / 'capacity.json'
+    for bad in ('{', '{"version":1}', '{"version":2,"ceiling":0}', '{"version":1,"ceiling":1048577}'):
+        policy.write_text(bad)
+        cli('capacity', code=1)
+        cli('capacity', 'auto', code=1)
+        assert policy.read_text() == bad and node()['reason'] == 'unavailable'
+        cli('__fleet', request=start, code=1)
+        assert not (home / start['id']).exists()
+    assert json.loads(cli('inspect', first))['code'] == 130
+    print('POLICY corrupt, incomplete, unknown and out-of-range records blocked edits, offers and starts')
+
+
+if __name__ == '__main__':
+    if not __debug__:
+        raise SystemExit('Run without Python -O')
+    with tempfile.TemporaryDirectory() as tmp:
+        check(Path(sys.argv[1] if len(sys.argv) > 1 else './marrow').resolve(), Path(tmp))

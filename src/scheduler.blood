@@ -1,5 +1,7 @@
 namespace marrow
 
+priv const MAX_SLOTS: u64 = 1048576
+
 @derive(std.Json, Eq)
 priv struct Member {
     pub alias: str,
@@ -15,6 +17,7 @@ priv struct Offer {
     pub host: str,
     pub capabilities: Vec<str>,
     pub cpus: u64,
+    pub ceiling: u64 = 0,
     pub active: u64,
     pub hits: Vec<str> = [],
     pub executable: bool = true,
@@ -46,11 +49,13 @@ priv fn staged(program: str, work: Workspace) -> bool {
 }
 
 priv fn evaluate(member: Member, offer: Offer, requirements: Vec<str>, work: Workspace) -> Candidate {
-    let slots = if member.limit == 0 { offer.cpus } else { std.num.min(offer.cpus, member.limit) }
+    let slots = offer.cpus
+    if offer.ceiling != 0 { slots = std.num.min(slots, offer.ceiling) }
+    if member.limit != 0 { slots = std.num.min(slots, member.limit) }
     let result = Candidate { member: member.clone(), offer: .Some(offer.clone()), slots, reason: "eligible" }
     if member.identity != offer.identity { result.reason = "identity changed"; return result }
     if member.drained { result.reason = "drained"; return result }
-    if slots == 0 || slots > 1048576 || offer.active >= slots { result.reason = "full"; return result }
+    if slots == 0 || slots > MAX_SLOTS || offer.active >= slots { result.reason = "full"; return result }
     for need in requirements {
         if !offer.capabilities.contains(need) { result.reason = "missing $need"; return result }
     }

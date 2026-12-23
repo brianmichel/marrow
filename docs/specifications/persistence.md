@@ -3,9 +3,8 @@
 Assume one trusted private home per controller or node on a local filesystem
 with exclusive creation, atomic sibling rename, reliable advisory locks and
 working file **and directory** sync. The operator provisions a stable, readable
-parent for the home. No concurrent changes outside Marrow. Keep the existing
-versioned formats, names and lock scopes. No migration, deletion or recovery
-by relaunch. An older writer does not enforce these barriers.
+parent for the home. No concurrent changes outside Marrow. No migration,
+deletion or recovery by relaunch. An older writer does not enforce these barriers.
 
 For a control record: write an exclusive sibling, request stable file sync,
 close, rename, then request stable sync of its directory. Also sync the parent
@@ -19,6 +18,13 @@ unreferenced staging files or an incomplete reservation.
 - Pin the node ID before offering or using it, and the roster before replying
   to an edit. Recheck existing IDs under the creation lock and flush the
   file and directory before use, including after an interrupted creation.
+- Under the admission lock, persist `capacity.json` as a required version 1
+  and `ceiling` (0 for automatic, otherwise 1–1048576). Absence means automatic
+  for fresh and upgraded homes; assume intact storage, not deletion or rollback.
+  Never unlink to reset. Reject unreadable, malformed or unknown records; sync
+  the visible policy and its directory before using it. A failed edit may
+  have taken effect: check `capacity` before proceeding. Existing attempts,
+  cancellation and observation of their outcomes do not depend on this file.
 - Under the controller lock, persist the unconfirmed placement, then the
   optional submission binding, **then** send start. A receipt alone cannot
   initiate work. Persist acknowledgement before reporting success. If this

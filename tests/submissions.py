@@ -55,6 +55,8 @@ def check(home):
 import json, os, subprocess, sys
 body = sys.stdin.buffer.read()
 request = json.loads(body)
+if request.get('op') in ('probe', 'start'):
+    assert request['version'] == 3
 mode = os.environ.get('DROP') if request.get('op') == 'start' else None
 if mode == 'before': sys.exit(1)
 if mode == 'mismatch':
@@ -101,6 +103,9 @@ sys.exit(p.returncode)
         legacy = receipt(task)
         legacy['version'] = 1
         del legacy['dispatch']
+        for candidate in legacy['plan']['candidates']:
+            if candidate['offer']:
+                del candidate['offer']['ceiling']
         (home / 'placements' / (task + '.json')).write_text(json.dumps(legacy))
         dest = home / (alias + '.txt')
         cli('cancel', task, ok=False)

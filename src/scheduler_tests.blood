@@ -124,3 +124,77 @@ test "one member and one slot: losing membership or connectivity never frees wor
     assert graph.states_len() == 12
     assert graph.generated_edges() == 96
 }
+
+@derive(Copy, Eq, Hash)
+priv struct WorkerState {
+    priv ceiling: u64,
+    priv active: u64,
+    priv pending_a: bool,
+    priv pending_b: bool,
+    priv violation: bool,
+}
+
+@derive(Copy, Eq)
+priv enum WorkerEvent { ProbeA, ProbeB, AdmitA, AdmitB, Auto, One, Two, Manual, Finish }
+
+@derive(Copy)
+priv struct WorkerModel {}
+
+impl verify.Named<WorkerEvent> for WorkerModel {
+    fn action_name(_m: Self, event: WorkerEvent) -> str {
+        match (event) {
+            .ProbeA => "probe A", .ProbeB => "probe B", .AdmitA => "admit A", .AdmitB => "admit B",
+            .Auto => "auto", .One => "one slot", .Two => "two slots", .Manual => "run", .Finish => "finish",
+        }
+    }
+}
+
+impl verify.Model<WorkerState, WorkerEvent> for WorkerModel {
+    fn init(_m: Self, mut out: Vec<WorkerState>) {
+        out.push(.{ ceiling: 0, active: 0, pending_a: false, pending_b: false, violation: false })
+    }
+    fn actions(_m: Self, _s: WorkerState, mut out: Vec<WorkerEvent>) {
+        out.push(.ProbeA); out.push(.ProbeB); out.push(.AdmitA); out.push(.AdmitB)
+        out.push(.Auto); out.push(.One); out.push(.Two); out.push(.Manual); out.push(.Finish)
+    }
+    fn step(_m: Self, s: WorkerState, event: WorkerEvent) -> Option<WorkerState> {
+        let next = s
+        match (event) {
+            .Auto => { next.ceiling = 0 },
+            .One => { next.ceiling = 1 },
+            .Two => { next.ceiling = 2 },
+            .Manual => { if s.active < 3 { next.active += 1 } },
+            .Finish => { if s.active > 0 { next.active -= 1 } },
+            _ => {
+                let a = event == .ProbeA || event == .AdmitA
+                let member = Member { alias: "controller", target: "local", identity: "worker", limit: if a { 1 } else { 4 } }
+                let offer = Offer { identity: "worker", host: "lab", cpus: 2, ceiling: s.ceiling, active: s.active, capabilities: [] }
+                let check = evaluate(member, offer, [], Workspace {})
+                let eligible = check.reason == "eligible"
+                let expected: u64 = if a || s.ceiling == 1 { 1 } else { 2 }
+                next.violation = check.slots != expected || eligible != (s.active < expected)
+                if event == .ProbeA { next.pending_a = eligible }
+                else if event == .ProbeB { next.pending_b = eligible }
+                else {
+                    let pending = if a { s.pending_a } else { s.pending_b }
+                    if a { next.pending_a = false } else { next.pending_b = false }
+                    if pending && eligible { next.active += 1 }
+                    if (next.active > s.active) != (pending && s.active < expected) { next.violation = true }
+                }
+            },
+        }
+        .Some(next)
+    }
+    fn check(_m: Self, s: WorkerState, mut broken: Vec<verify.FailureId>) {
+        if s.violation {
+            broken.push(verify.FailureId.invariant("worker ceiling", .Custom("wrong offer or stale admission")))
+        }
+    }
+}
+
+test "two controllers: stale probes cannot grant work after another admission or a lower ceiling" {
+    let spec = verify.spec<WorkerModel, WorkerState, WorkerEvent>(WorkerModel {})
+    let graph = spec.explore(.{ name: "worker capacity" })
+    assert graph.states_len() == 48
+    assert graph.generated_edges() == 432
+}

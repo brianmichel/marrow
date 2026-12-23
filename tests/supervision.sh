@@ -5,7 +5,8 @@ bin=${1:-./marrow}
 MARROW_HOME=$(mktemp -d)
 export MARROW_HOME
 trap 'rm -rf "$MARROW_HOME"' EXIT
-"$bin" join here local --slots 1
+"$bin" capacity 1
+"$bin" join here local
 id=$("$bin" schedule --key crash -- sh -c '
     echo "$PPID" > "$MARROW_HOME/parent"
     while [ ! -e "$MARROW_HOME/proceed" ] && [ -d "$MARROW_HOME" ]; do sleep 0.1; done

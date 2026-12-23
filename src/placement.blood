@@ -86,7 +86,7 @@ priv fn distribute(root: str, plan: Plan, member: Member) -> u64
 priv fn place(root: str, args: Vec<str>)
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
     let key_path = ""
-    let request = FleetRequest { version: 1, op: "probe" }
+    let request = FleetRequest { version: 3, op: "probe" }
     let policy = "locality"
     let name: Option<str> = .None
     let i: u64 = 1
@@ -152,7 +152,6 @@ priv fn place(root: str, args: Vec<str>)
         sync_path(root)?
         persist(key_path, std.json.encode(Binding { id: id.clone(), intent: move intent }))?
     }
-    request.version = 2
     request.op = "start"
     request.identity = member.identity.clone()
     request.id = id.clone()

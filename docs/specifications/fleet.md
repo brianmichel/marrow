@@ -1,4 +1,4 @@
-# Fleet protocols 1 and 2
+# Fleet protocols 1–3
 
 ## Membership and observations
 
@@ -14,6 +14,36 @@ without killing existing attempts. History uses pinned receipts, not an alias
 lookup. A changed identity fails closed. Nodes are probed on demand; silence is
 unavailability, not removal. A snapshot is evidence of a past observation,
 not a heartbeat or a reservation. The UI may read saved observations only.
+
+## Worker-owned admission
+
+`marrow capacity` reads this worker home's policy; `capacity N` (1–1048576)
+sets a ceiling and `capacity auto` restores CPU-based admission. Only the
+local CLI edits it, not `join`, `on`, or a fleet request. The worker reports
+`offer.cpus` (including the existing cgroup quota adjustment) and
+`offer.ceiling` separately. Zero means automatic. The candidate's `slots` is
+the minimum of CPUs, a nonzero ceiling and a nonzero controller `--slots`.
+The controller can restrict its own placements, never increase worker capacity.
+The stored offer in an older plan or snapshot can omit `ceiling`; preserve
+its original CPU-based interpretation. Never use a saved offer as authority.
+
+Serialize edits, managed admission and local attempt publication with the
+worker home's `admission.lock`; probes take the shared lock. A probe reserves
+nothing. Under the exclusive lock **every** fleet start (including v1 and v2)
+rereads policy and counts all published nonterminal attempts, including local,
+pending and unsupervised work. Require active < effective slots before
+reserving; hold through pending publication. A stale start can fail even
+after staging and binding. Do not replan or redispatch. Lowering the ceiling
+preserves accepted work, even above the new limit; only terminal outcomes
+free slots. Explicit operator `run` and `demo` (including direct `on`) still
+bypass the check and may push load above the ceiling. This is admission for
+managed attempts in one trusted home, not a process quota or access control.
+
+Use v3 for new probes and tagged starts, so a legacy worker cannot silently
+ignore a ceiling, even if downgraded between probe and start. Upgrade workers
+first; never run an old writer against configured state. A v3 start uses the
+v2 dispatch tag and receipt format. Legacy controllers may plan against CPUs
+alone but cannot exceed a new worker's ceiling.
 
 ## Deterministic placement
 
@@ -49,11 +79,10 @@ an inert receipt but no dispatch. After binding, even an interruption before
 send cannot authorize a second launch. `lookup KEY` retrieves the ID without
 needing the original files. An unconfirmed ID is not proof of execution.
 
-Use fleet exchange v1 for probes, staging and legacy requests. New starts and
-fetches require v2 with a random dispatch tag; v2 confirm requires no tag in
-the request. Older workers must reject a v2 start rather than launch silently
-without storing its tag. Legacy scheduled lookups, cancellation and fetches
-require a published, untagged attempt. Direct `on` is explicit operator access.
+Use fleet exchange v1 for staging and legacy requests. Tagged fetches use
+v2; v2 confirm requires no tag in the request. Legacy scheduled lookups,
+cancellation and fetches require a published, untagged attempt. Direct `on`
+is explicit operator access.
 A tag identifies a dispatch; it is not authentication. The worker stores it
 in the exclusively reserved attempt directory before publishing the attempt.
 `reconcile ID` asks the pinned target for its stored tag and validates the

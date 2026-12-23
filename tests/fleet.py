@@ -31,10 +31,11 @@ def build(suffix):
     blood('test', '--engine', 'native')
     blood('build', '-o', './marrow')
     print(run('python3', ROOT / 'tests/submissions.py').decode().strip())
+    print(run('python3', ROOT / 'tests/admission.py', BIN).decode().strip())
     name = 'marrow-builder-' + suffix
     tools = ROOT / '.tools'
     tools.mkdir(exist_ok=True)
-    run('container', 'run', '-d', '--name', name, '--arch', 'arm64', '--memory', '4G', 'ubuntu:24.04', 'sleep', '1800')
+    run('container', 'run', '-d', '--name', name, '--arch', 'arm64', '--cpus', '2', '--memory', '4G', 'ubuntu:24.04', 'sleep', '1800')
     try:
         def execute(*args, **kw):
             flags = ['-i'] if 'input' in kw else []
@@ -59,6 +60,7 @@ def build(suffix):
         execute('env', 'BLOOD_CPU=generic', '/blood/blood', 'build', '--target', 'linux-x64', '-o', './marrow-x64')
         for test in ('smoke', 'ui', 'supervision'):
             print(execute('sh', f'tests/{test}.sh', './marrow-arm64').decode().strip())
+        print(execute('python3', 'tests/admission.py', './marrow-arm64').decode().strip())
         print(execute('python3', 'tests/persistence.py', './marrow-arm64', '--trace').decode().strip())
         print(execute('sh', 'tests/loopback.sh', name).decode().strip())
         for arch in ('arm64', 'x64'):
@@ -98,7 +100,7 @@ def fleet(tmp, arm, x86):
 
     cli('join', 'mac', 'local')
     cli('join', 'arm', 'container:' + arm, '--slots', '2')
-    cli('join', 'x86', 'container:' + x86, '--slots', '1')
+    cli('join', 'x86', 'container:' + x86, '--slots', '2')
     cli('join', 'duplicate', 'container:' + arm, ok=False)
     cli('join', 'arm', 'local', ok=False)
     seen = nodes()
@@ -188,7 +190,9 @@ def fleet(tmp, arm, x86):
 
     # The second controller has its own lock. Admission must still be atomic at x86.
     other = tmp / 'second'
-    cli('join', 'x86', 'container:' + x86, '--slots', '1', where=other)
+    run('container', 'exec', x86, 'marrow', 'capacity', '1')
+    cli('join', 'x86', 'container:' + x86, where=other)
+    assert nodes()['x86']['slots'] == 1
     def race(path):
         return subprocess.run([BIN, 'schedule', '--require', 'linux,x86_64', '--', 'sleep', '45'],
                               env=dict(os.environ, MARROW_HOME=str(path)), capture_output=True, timeout=45)
@@ -198,12 +202,13 @@ def fleet(tmp, arm, x86):
     winner = next(i for i, r in enumerate(results) if not r.returncode)
     running = results[winner].stdout.decode().strip()
     owner = [home, other][winner]
-    assert nodes()['x86']['reason'] == 'full'
+    busy = nodes()['x86']
+    assert busy['reason'] == 'full' and busy['offer']['active'] == busy['offer']['ceiling'] == 1
     assert plan('--require', 'linux', *inputs)['selected']['alias'] == 'arm'
     cli('cancel', running, where=owner)
     cli('attach', running, ok=False, where=owner)
     assert json.loads(cli('inspect', running, where=owner))['code'] == 130
-    print('ADMISSION two controllers, one slot: one launch, overflow planned elsewhere, cancelled remotely')
+    print('ADMISSION controller caps 2 and auto, worker ceiling 1: one launch, overflow planned elsewhere, cancelled remotely')
 
     a = schedule('--require', 'linux,arm64', '--input', source, '--', 'sleep', '45')
     a_only = tmp / 'new.txt'
@@ -231,7 +236,8 @@ def fleet(tmp, arm, x86):
     print('KEY original ID returned while destination offline')
     assert plan('--require', 'linux', *inputs)['selected']['alias'] == 'arm'
     run('container', 'start', x86)
-    assert nodes()['x86']['reason'] == 'eligible'
+    restarted = nodes()['x86']
+    assert restarted['reason'] == 'eligible' and restarted['slots'] == 1
     assert decision(cold) == receipt
     run('container', 'exec', x86, 'mv', '/root/.marrow/node-id-v1', '/root/retired-id')
     assert nodes()['x86']['reason'] == 'identity changed'
