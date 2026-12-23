@@ -13,7 +13,7 @@ protocol or runtime require rerunning relevant checks.
 | Execution and storage | [Verified transfer](specifications/fleet.md), [bounded logs and objects](#bounded-logs-and-objects), [dispatch faults](#dispatch-sync-cuts) | Isolation, aggregate history and workspace limits, retention that preserves live attempts and submission bindings, sustained volume exhaustion and recovery |
 | Identity and delegation | Pinned node and dispatch IDs, loopback access controls, [bounded lab transport](#control-exchanges) | Reviewed post-quantum authentication and transport, enrollment, revocation and least-authority agent grants; never substitute random tags for authentication |
 | Operations | Local CLI, [diagnosis](#read-only-diagnosis) and [dashboard](specifications/monitor.md) | Fleet health monitoring, clean upgrade/rollback and recovery drills |
-| Release and performance | Native Apple Silicon and Linux ARM64, translated Linux x86-64, [bounded CLI and scheduling measurements](evidence/budgets.md) | Native x86-64 evidence, reproducible build and provenance checks, sustained fault and load runs against [budgets](architecture.md) |
+| Release and performance | [Local release checks](#local-release-candidates), [bounded CLI and scheduling measurements](evidence/budgets.md) | Native x86-64 evidence, independent reproducibility, authenticated provenance, sustained fault and load runs against [budgets](architecture.md) |
 
 ## Minimum checkpoint checks
 
@@ -43,6 +43,50 @@ access. Its output identifies the exact binaries tested. Use disposable state;
 never corrupt, stop or replace an operator's nodes to exercise a failure path.
 Do not report skipped gates as passing. Record the platform, workload, failure
 injection, expected result, observed result and remaining limits for each drill.
+
+## Local release candidates
+
+[Build, offline verification and rollback instructions](specifications/release.md).
+Run the release drill separately from the minimum checks. It needs the Git
+history for both historical writers and two fresh fleet runs, not an existing
+`.tools` directory. Never publish the output of this lab check as a release.
+
+2026-12-23, product inputs `e0e1837`, Blood 0.0.19. The [release harness](../tests/release.py)
+compared two independent source exports on the same Apple Silicon Mac
+(macOS 27.2.1) with separate Ubuntu 24.04 ARM64 builders. All three pairs
+matched byte for byte. Observed sizes: macOS ARM64 1,482,435 bytes, Linux
+ARM64 1,459,472, Linux x86-64 1,765,304. The SHA-256 of `SHA256SUMS` was
+`b9903358757d6c38af460194bd2b1fa721bbc33774846b0ae969cbcfe881ed47`
+(an observation, not a signing or trust root).
+
+- A cold Linux `pkg fetch --frozen` initially failed because Blood couldn't
+  verify the official workspace. Bootstrap the package cache, compare the
+  original lock bytes before proceeding, then require frozen fetch and build.
+  Both fleet runs passed 34 native tests per native platform, sync faults on
+  Linux ARM64 and placement on all three. `python3 -u tests/fleet.py --build`
+  also passed separately in a disposable tree.
+- `shasum -a 256 -c SHA256SUMS` verified all three entries. The [CLI failure
+  checks](../tests/release_checks.py) rejected an existing destination, extra,
+  missing, linked, non-executable, changed and wrong-architecture files, a
+  20 MB file, malformed and FIFO manifests, and replacement of both a binary
+  and manifest under the old pin. Linux workers received only `marrow` in
+  clean images and matched the installed digests. Mac smoke, dashboard and
+  supervisor-loss checks ran on one installed file with a system-only PATH.
+- The [upgrade drill](../tests/recovery.py) used actual `b77b2bc` and
+  `c7bd380` writers. After candidate read-only checks, the previous reader
+  recovered both outputs and the keyed ID on the original unchanged home.
+  The new writer then passed isolated replay and damage checks. **No rollback
+  after new writes** or activation of a copied home was attempted.
+- The [UI fixture](../tests/ui.sh) kept its bearer outside history and out of
+  arguments. A private curl config imposing a one-byte limit didn't affect
+  the test. A local curl shim reflecting the header value into a response
+  made the test fail without the link or credential appearing in `sh -x`
+  output. This is not a general secret scanner or protection from local users.
+
+The binaries use system libraries. Linux x86-64 was translated, not native.
+These runs share a host and trusted toolchain, not a pinned SDK, base image
+or apt snapshot. No independent provenance, release signature, notarization,
+production upgrade or evidence for other OS versions.
 
 ## Offline controller restore
 

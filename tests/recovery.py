@@ -62,6 +62,12 @@ def drill(tmp, binary, legacy):
     cli('verify-backup', earlier)
     assert restore(*request, path=earlier) == bound
     assert snapshot(home) == before
+    if legacy:
+        # Abort before a candidate write: select the previous binary, never a copied home.
+        assert cli('lookup', 'old-binding', exe=keyed) == bound
+        assert cli('attach', old, exe=keyed) == 'old' and cli('attach', bound, exe=keyed) == 'keyed'
+        assert snapshot(home) == before
+        print('ROLLBACK previous reader recovered both outputs and the binding before any new write')
     assert cli(*request) == bound and cli('attach', old) == 'old'
     assert json.loads(cli('explain', old))['version'] == 1
     print('UPGRADE', 'historical writers' if legacy else 'legacy formats', 'untagged history and keyed replay preserved')

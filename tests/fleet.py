@@ -21,15 +21,25 @@ def run(*args, ok=True, timeout=90, **kwargs):
     return p.stdout
 
 
-def build(suffix):
+def build(suffix, release_compiler):
     """Compile all three targets without installing a cross toolchain on the Mac."""
-    def blood(*args):
-        print(run('mise', 'exec', '--', 'blood', *args, cwd=ROOT).decode().strip())
+    compiler = [release_compiler] if release_compiler else ['mise', 'exec', '--', 'blood']
+    flags = ['--release', '--frozen'] if release_compiler else []
+    lock = (ROOT / 'package.lock').read_bytes()
 
+    def blood(*args):
+        env = dict(os.environ, BLOOD_CPU='generic') if release_compiler else None
+        print(run(*compiler, *args, cwd=ROOT, env=env).decode().strip())
+
+    # Blood 0.0.19 needs the upstream workspace cached before --frozen works.
     blood('pkg', 'fetch')
+    assert (ROOT / 'package.lock').read_bytes() == lock, 'Mac fetch changed package.lock'
+    blood('pkg', 'fetch', '--frozen')
     blood('check')
+    blood('lint', *sorted(path.relative_to(ROOT) for path in ROOT.glob('src/*.blood')))
     blood('test', '--engine', 'native')
-    blood('build', '-o', './marrow')
+    blood('build', *flags, '-o', './marrow')
+    assert (ROOT / 'package.lock').read_bytes() == lock, 'Mac lock drift'
     print(run('python3', ROOT / 'tests/submissions.py').decode().strip())
     print(run('python3', ROOT / 'tests/recovery.py', BIN).decode().strip())
     print(run('python3', ROOT / 'tests/transport.py', BIN).decode().strip())
@@ -47,6 +57,8 @@ def build(suffix):
 
         print('BUILD installing Linux compiler and x86-64 sysroot in', name, flush=True)
         run('container', 'exec', name, 'mkdir', '/work', '/blood')
+        # Do not let package installation start a system SSH service.
+        execute('sh', '-c', 'printf "#!/bin/sh\\nexit 101\\n" > /usr/sbin/policy-rc.d && chmod 755 /usr/sbin/policy-rc.d')
         execute('apt-get', 'update', '-qq')
         execute('env', 'DEBIAN_FRONTEND=noninteractive', 'apt-get', 'install', '-yqq', '--no-install-recommends',
                 'clang', 'git', 'curl', 'ca-certificates', 'libc6-dev', 'lld', 'gcc-x86-64-linux-gnu',
@@ -58,10 +70,16 @@ def build(suffix):
         execute('tar', 'xzf', '/tmp/blood.tar.gz', '-C', '/blood')
         for item in ('package.blood', 'package.lock', 'src', 'tests'):
             run('container', 'cp', ROOT / item, f'{name}:/work/{item}')
+        assert execute('/blood/blood', '--version').startswith(b'blood 0.0.19 ')
         execute('/blood/blood', 'pkg', 'fetch')
+        assert execute('cat', 'package.lock') == lock, 'Linux fetch changed package.lock'
+        execute('/blood/blood', 'pkg', 'fetch', '--frozen')
+        execute('/blood/blood', 'check')
+        print(execute('sh', '-c', '/blood/blood lint src/*.blood').decode().strip())
         print(execute('/blood/blood', 'test', '--engine', 'native').decode().strip())
-        execute('/blood/blood', 'build', '-o', './marrow-arm64')
-        execute('env', 'BLOOD_CPU=generic', '/blood/blood', 'build', '--target', 'linux-x64', '-o', './marrow-x64')
+        for arch, target in [('arm64', []), ('x64', ['--target', 'linux-x64'])]:
+            execute('env', 'BLOOD_CPU=generic', '/blood/blood', 'build', *flags, *target, '-o', f'./marrow-{arch}')
+        assert execute('cat', 'package.lock') == lock, 'Linux lock drift'
         for test in ('smoke', 'ui', 'supervision'):
             print(execute('sh', f'tests/{test}.sh', './marrow-arm64').decode().strip())
         print(execute('python3', 'tests/transport.py', './marrow-arm64').decode().strip())
@@ -123,7 +141,7 @@ def fleet(tmp, arm, x86):
         assert {'linux', arch, 'tool:sh'} <= set(offer['capabilities']), offer
         assert offer['cpus'] == 2, offer
         print(f'DISCOVER {alias}: {offer["capabilities"]}, CPUs={offer["cpus"]}, slots={seen[alias]["slots"]}')
-    assert 'macos' in seen['mac']['offer']['capabilities']
+    assert {'macos', 'arm64'} <= set(seen['mac']['offer']['capabilities'])
     failed = plan('--require', 'tool:does-not-exist-marrow', '--', 'uname', ok=False)
     assert failed['selected'] is None
     assert not cli('placements')
@@ -285,11 +303,14 @@ def main():
         raise SystemExit('Run without Python -O; assertions are required.')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--build', action='store_true', help='build the Mac and both Linux binaries first')
+    parser.add_argument('--release-compiler', type=Path, help='mise-resolved Blood for frozen release exports (tests/release.py)')
     options = parser.parse_args()
+    if options.release_compiler and not options.build:
+        parser.error('--release-compiler requires --build')
     started = time.monotonic()
     suffix = secrets.token_hex(4)
     if options.build:
-        build(suffix)
+        build(suffix, options.release_compiler)
     for binary in (BIN, ROOT / '.tools/marrow-linux-arm64', ROOT / '.tools/marrow-linux-x64'):
         if not binary.is_file():
             raise SystemExit('Missing binary. Use python3 tests/fleet.py --build first.')
@@ -300,8 +321,11 @@ def main():
             name = f'marrow-test-{arch}-{suffix}'
             run('container', 'run', '-d', '--name', name, '--arch', arch, '--cpus', '2', '--memory', '512M', 'ubuntu:24.04', 'sleep', '900')
             containers.append(name)
-            run('container', 'cp', ROOT / '.tools' / f'marrow-linux-{artifact}', f'{name}:/usr/local/bin/marrow')
+            binary = ROOT / '.tools' / f'marrow-linux-{artifact}'
+            run('container', 'cp', binary, f'{name}:/usr/local/bin/marrow')
             run('container', 'exec', name, 'chmod', '755', '/usr/local/bin/marrow')
+            installed = run('container', 'exec', name, 'sha256sum', '/usr/local/bin/marrow')
+            assert installed.split()[0].decode() == hashlib.sha256(binary.read_bytes()).hexdigest(), 'installed binary drift'
         with tempfile.TemporaryDirectory() as tmp:
             fleet(Path(tmp), *containers)
     finally:

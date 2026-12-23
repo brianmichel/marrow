@@ -23,6 +23,10 @@ mise exec -- blood build -o ./marrow
 
 With mise activated in your shell, you can omit `mise exec --`.
 
+For an unsigned local candidate, use the [release checks and rollback guide](docs/specifications/release.md).
+They build each platform twice and verify one executable per target. Keep the
+manifest digest separately; checksums alone do not authenticate a download.
+
 ## Schedule your first task
 
 Start with just this machine. No server, container or configuration file needed.
@@ -286,7 +290,7 @@ and failure model](docs/specifications/target.md).
 ## Verify
 
 ```sh
-mise exec -- blood test
+mise exec -- blood test --engine native
 mise exec -- blood check
 mise exec -- blood lint src/*.blood
 sh tests/smoke.sh ./marrow
@@ -305,6 +309,10 @@ sh tests/target.sh container:marrow-lab ./marrow
 # Apple Silicon, Apple container running, x86 translation, Python 3 and network:
 python3 tests/fleet.py --build  # build all three binaries and run in disposable containers
 python3 tests/fleet.py          # repeat fleet checks with existing binaries
+# Optional full-history release drill, new private destination only:
+work=$(mktemp -d)
+python3 -u tests/release.py build "$work/candidate"
+python3 tests/release.py verify "$work/candidate" --sha256 EXPECTED_MANIFEST_DIGEST
 ```
 
 `blood pkg fetch` installs Blood's `http` and `verify` packages and their locked dependencies.
