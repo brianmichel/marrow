@@ -49,6 +49,7 @@ def drill(tmp, binary, legacy):
             path = home / 'placements' / (task + '.json')
             entry = json.loads(path.read_bytes())
             del entry['plan']['candidates'][0]['offer']['ceiling']
+            del entry['plan']['candidates'][0]['offer']['storage']
             if task == old:
                 entry['version'] = 1
                 del entry['dispatch']

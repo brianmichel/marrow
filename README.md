@@ -66,8 +66,8 @@ that `MARROW_HOME`, across all controllers. `marrow capacity` shows the
 setting; `marrow capacity auto` restores the CPU-based default. `join --slots`
 can only lower the number available to one controller. Lowering capacity
 never stops accepted work. Explicit `run` and `demo` still count toward load
-but can start even when full. Upgrade workers before controllers: older
-workers reject new probes and starts.
+and can bypass the slot limit, **not** the [storage check](#storage-limits).
+Upgrade workers before controllers.
 
 - `nodes --json` refreshes inventory. `drain ALIAS` stops new placements,
   `resume ALIAS` restores them, and `leave ALIAS` removes the member.
@@ -240,6 +240,18 @@ evidence, `attach` allows about two seconds for startup, then warns and exits
 
 ### Storage limits
 
+On the worker, `marrow storage` reports the **1 GiB logical attempt budget**
+for this `MARROW_HOME`. `charged_bytes` includes retained logs, workspaces
+and 256 KiB per attempt directory, even after an interrupted start.
+`reserved_bytes` is unused headroom for unfinished work. `remaining_bytes`
+is available for admission, **not** free space on the volume.
+
+- Every start needs room for its metadata and an 8 MiB log. Managed starts
+  also need 8 MiB scratch, each input copy (at least 4 KiB per name) and
+  8 MiB per declared output. `nodes --json` and `plan` show `offer.storage`;
+  `storage_limit` means the request would not fit. The worker checks again
+  before accepting. Completion releases only unused headroom. Nothing is
+  evicted; history, cancellation and keyed lookup remain available.
 - New attempts can write **8 MiB combined stdout and stderr**. The next byte
   stops the group, keeps the prefix and fails the attempt with code 125 and
   `log_limit`. No outputs are collected. `logs` and `attach` warn on stderr;
@@ -253,11 +265,13 @@ evidence, `attach` allows about two seconds for startup, then warns and exits
   A task can finish its command but fail collecting outputs. Check `doctor ID`
   and storage before acting; resubmission can repeat side effects.
 
-Upgrade all writers first. These [log](docs/specifications/local.md#bounded-capture)
-and [object](docs/specifications/fleet.md#object-admission) limits do **not**
-reserve disk space or bound aggregate history, workspaces or files written by
-commands. Monitor free space. An actual full disk can prevent recording even
-the failure; never assume an incomplete attempt is safe to repeat.
+Upgrade all writers first. [Attempt admission](docs/specifications/fleet.md#attempt-storage-admission)
+scans history and workspaces. It is **not a quota or sandbox**: commands can
+exceed the estimate, and retained data alone can block further starts. No
+automatic reclamation. Keep monitoring physical free space; even with the
+[log](docs/specifications/local.md#bounded-capture) and separate
+[object](docs/specifications/fleet.md#object-admission) limits a full volume
+can prevent recording failure. Never assume incomplete work is safe to repeat.
 
 ## Run on a target
 
@@ -318,7 +332,7 @@ python3 tests/transport.py    # SSH policy, reply limits and concurrent probes; 
 python3 tests/doctor.py       # missing evidence, damaged files and bounded attach
 python3 tests/admission.py    # worker limits and stale starts; requires at least two CPUs
 python3 tests/persistence.py  # isolated file-size limit; Linux sync faults run in fleet --build
-python3 tests/storage.py      # bounded output, partial writes and concurrent object admission
+python3 tests/storage.py      # bounded output, partial writes and concurrent attempt/object admission
 python3 -u tests/budgets.py   # optional: bounded timings, disposable workers, no remote connections
 python3 -u tests/soak.py ./marrow --rounds 4  # optional: local fault and recovery cycle, no network
 # Optional, on a running disposable target:

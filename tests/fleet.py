@@ -241,6 +241,7 @@ def fleet(tmp, arm, x86):
     owner = [home, other][winner]
     busy = nodes()['x86']
     assert busy['reason'] == 'full' and busy['offer']['active'] == busy['offer']['ceiling'] == 1
+    assert busy['offer']['storage']['reserved_bytes'] == 16 * 1024**2
     assert plan('--require', 'linux', *inputs)['selected']['alias'] == 'arm'
     cli('cancel', running, where=owner)
     cli('attach', running, ok=False, where=owner)
@@ -281,6 +282,8 @@ def fleet(tmp, arm, x86):
     run('container', 'start', x86)
     restarted = nodes()['x86']
     assert restarted['reason'] == 'eligible' and restarted['slots'] == 1
+    assert restarted['offer']['storage']['reserved_bytes'] == 0
+    assert restarted['offer']['storage']['charged_bytes'] == busy['offer']['storage']['charged_bytes']
     assert observation(cold)['state'] == 'succeeded'
     assert decision(cold) == receipt
     run('container', 'exec', x86, 'mv', '/root/.marrow/node-id-v1', '/root/retired-id')

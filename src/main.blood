@@ -7,6 +7,7 @@ Marrow · task execution
   marrow on container:NAME COMMAND  Use Marrow in an Apple container
   marrow on ssh:ALIAS COMMAND       Use Marrow via trusted SSH (experimental)
   marrow capacity [N|auto]         Read or set the local managed slot ceiling
+  marrow storage                   Show local attempt admission budget in bytes (JSON)
   marrow join ALIAS TARGET [--slots N]   Register local, ssh:ALIAS or container:NAME
   marrow nodes [--json]            Refresh fleet capabilities and load
   marrow drain|resume|leave ALIAS   Change placement eligibility
@@ -187,6 +188,11 @@ priv fn cli(args: Vec<str>, direct: bool = false) -> u8
     let root = root_dir(verb != "doctor")?
     if verb == "doctor" { doctor(root, args)?; return 0 }
     if verb == "capacity" { capacity(root, args)?; return 0 }
+    if verb == "storage" && args.len() == 1 {
+        let usage = std.sys.Fs.with_lock("$root/admission.lock", .Shared) { worker_usage(root)? }?
+        std.sys.Stdio.write_out("${std.json.encode(usage.storage)}\n")?
+        return 0
+    }
     if verb == "lookup" && args.len() == 2 {
         sync_path("$root/..")?
         let saved = binding(root, binding_path(root, args[1])?)?

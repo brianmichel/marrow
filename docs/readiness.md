@@ -10,7 +10,7 @@ protocol or runtime require rerunning relevant checks.
 | Dispatch and recovery | [Fleet run](evidence/fleet.md), [submission faults](../tests/submissions.py), [handoff model](../src/target_tests.blood), [startup and supervisor loss](#read-only-diagnosis), [dispatch sync cuts](#dispatch-sync-cuts), [offline controller restore](#offline-controller-restore), [contended recovery](evidence/soak.md), [explicit pre-claim cancellation](#pre-claim-cancellation), [staged Start cancellation](#staged-start-cancellation) | Bare claims and ambiguous startup, recovery after Start, hung supervisors, power-loss ordering, complete worker backup and fenced recovery, safe operator reconciliation |
 | Placement and capacity | [Bounded scheduler](../src/scheduler_tests.blood), [worker ceilings and stale probes](#worker-admission), [64 one-slot rounds per platform](evidence/soak.md) | Resource pressure, changing CPU quotas, longer runs and larger fleets |
 | Replicated control | [Authority boundary](adr/0002-fleet-authority.md), [fixed-quorum core and models](#replicated-control-models) | Verify configuration changes and broader message schedules; implement and test durable state, snapshot installation and target fencing before HA claims |
-| Execution and storage | [Verified transfer](specifications/fleet.md), [bounded logs and objects](#bounded-logs-and-objects), [dispatch faults](#dispatch-sync-cuts) | Isolation, aggregate history and workspace limits, retention that preserves live attempts and submission bindings, sustained volume exhaustion and recovery |
+| Execution and storage | [Verified transfer](specifications/fleet.md), [bounded logs and objects](#bounded-logs-and-objects), [attempt storage admission](#attempt-storage-admission), [dispatch faults](#dispatch-sync-cuts) | Isolation, native free-space checks, enforced workspace limits, retention that preserves live attempts and submission bindings, real volume exhaustion and recovery |
 | Identity and delegation | Pinned node and dispatch IDs, loopback access controls, [bounded lab transport](#control-exchanges) | Reviewed post-quantum authentication and transport, enrollment, revocation and least-authority agent grants; never substitute random tags for authentication |
 | Operations | Local CLI, [diagnosis](#read-only-diagnosis) and [dashboard](specifications/monitor.md) | Fleet health monitoring, clean upgrade/rollback and recovery drills |
 | Release and performance | [Local release checks](#local-release-candidates), [bounded CLI and scheduling measurements](evidence/budgets.md), [three-platform fault drill](evidence/soak.md) | Native x86-64 evidence, independent reproducibility, authenticated provenance, sustained fault and load runs against [budgets](architecture.md) |
@@ -78,6 +78,44 @@ access. Its output identifies the exact binaries tested. Use disposable state;
 never corrupt, stop or replace an operator's nodes to exercise a failure path.
 Do not report skipped gates as passing. Record the platform, workload, failure
 injection, expected result, observed result and remaining limits for each drill.
+
+## Attempt storage admission
+
+2026-12-23, Blood 0.0.19. [Protocol and assumptions](specifications/fleet.md#attempt-storage-admission).
+`marrow storage` separates retained charges from unused reservations. The
+1 GiB logical threshold blocks new attempts, not history or recovery commands.
+The minimum checks passed, including `python3 -u tests/fleet.py --build`
+(171.7 s). All 38 native tests passed on macOS 27.2.1 ARM64 and Ubuntu 24.04
+ARM64. Linux x86-64 was **translated**.
+
+- The [accounting table](../src/storage_tests.blood) checked 360 cases:
+  inactive/manual/managed × four log sizes × five workspace sizes × two
+  incoming requests × one byte short, exact or one spare. Charges plus
+  reservations matched the separate maxima for log and workspace. A second
+  check saturated oversized entries without dropping another reservation.
+- On both ARM64 platforms [CLI checks](../tests/storage.py) used sparse
+  padding, a nested symlink cycle and FIFO, two names for one 8 KiB digest,
+  one requested output and no utilities on PATH. One byte short blocked
+  placement before binding. A 4 KiB child file limit interrupted input copy;
+  its prefix and directory blocked a stale start. With space for exactly one,
+  one of two concurrent worker starts succeeded. Over budget, history, logs,
+  replay, reconciliation and cancel worked. Reducing only the synthetic pad
+  allowed a fresh start. Bad active manifests withheld admission. On Mac,
+  4,097 synthetic v1 successes remained listed above the limit; in 16 extra
+  manual vs managed races only the manual start won, one refusal each.
+- On Linux ARM64 [injected ENOSPC](../tests/persistence.py) at the pending
+  file and directory flushes charged both interrupted directories but reserved
+  16 MiB only after rename. SIGKILL after pending rename also held 16 MiB.
+  [Supervisor loss](../tests/supervision.sh) retained scratch and the unused
+  log on both ARM64 platforms. The [translated worker](../tests/fleet.py)
+  reported 16 MiB reserved during sleep and zero after cancellation and
+  restart, with unchanged retained charges.
+
+No physical allocation or volume query, real full disk, inode exhaustion,
+retention policy or sandbox. Costs grow with history and workspace contents.
+Concurrent workload writes can exceed estimates or interrupt a scan. Matching
+writers and intact private state required. No power-loss or native x86-64
+coverage. Production remains on hold.
 
 ## Staged Start cancellation
 

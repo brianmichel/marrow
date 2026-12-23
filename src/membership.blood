@@ -22,6 +22,7 @@ priv fn roster(root: str) -> Roster needs { std.sys.Fs } fails { std.sys.IoError
 }
 
 priv fn valid_offer(offer: Offer, work: Workspace) -> bool {
+    if offer.storage is .Some(s) && s != storage_report(s.charged_bytes, s.reserved_bytes) { return false }
     if !lowercase_hex(offer.identity, 48) || offer.cpus == 0 || offer.cpus > MAX_SLOTS || offer.ceiling > MAX_SLOTS ||
         offer.host.trim().is_empty() || offer.host.len() > 255 || cells(offer.host, 255) != offer.host ||
         offer.capabilities.len() > 44 || offer.hits.len() > work.inputs.len() { return false }

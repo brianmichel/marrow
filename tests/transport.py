@@ -55,6 +55,8 @@ if mode == 'host': reply['offer']['host'] = 'private-fixture\x1b'
 if mode == 'hit': reply['offer']['hits'] = ['a' * 64]
 if mode == 'cap': reply['offer']['capabilities'].append('tool:../bad')
 if mode == 'executable': del reply['offer']['executable']
+if mode == 'storage': reply['offer']['storage']['remaining_bytes'] += 1
+if mode == 'storage-version': reply['offer']['storage']['version'] = 2
 if mode == 'issue': reply['observation']['issues'] = ['private-fixture']
 if mode == 'foreign': reply['observation']['issues'] = ['missing_input:private-fixture']
 if mode == 'contradict': reply['observation']['issues'] = ['identity_mismatch']
@@ -105,7 +107,8 @@ def check(binary, home):
     print('SSH failed, oversized, stalled and classical-only queries blocked; no fallback after rejection')
 
     join = ('join', 'lab', 'ssh:lab')
-    for mode in ('error', 'version', 'mixed', 'host', 'hit', 'cap', 'executable', 'utf8', 'over', 'hang'):
+    for mode in ('error', 'version', 'mixed', 'host', 'hit', 'cap', 'executable', 'storage', 'storage-version',
+                 'utf8', 'over', 'hang'):
         start = time.monotonic()
         cli(*join, mode=mode, code=1)
         if mode == 'hang': assert 9.5 <= time.monotonic() - start < 14

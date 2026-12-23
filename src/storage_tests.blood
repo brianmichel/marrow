@@ -1,0 +1,44 @@
+namespace marrow
+
+test "account_attempt charges measured bytes or each live floor, never both" {
+    let work = Workspace { inputs: [
+        Artifact { name: "one", digest: fingerprint("x"), size: 1 },
+        Artifact { name: "two", digest: fingerprint("x"), size: 1 },
+    ], outputs: ["out", "copy"] }
+    let envelope: u64 = 3 * 8388608 + 2 * 4096
+    assert workspace_floor(work) == envelope
+    let floors: Vec<Option<u64>> = [.None, .Some(0), .Some(envelope)]
+    let logs: Vec<u64> = [0, 1, MAX_LOG, MAX_LOG + 1]
+    let workspaces: Vec<u64> = [0, 4096, envelope - 1, envelope, envelope + 1]
+    let requests: Vec<u64> = [0, envelope]
+    for floor in floors {
+        for log in logs {
+            for workspace in workspaces {
+                let live = floor is .Some(_)
+                let total = ATTEMPT_METADATA + std.num.max(log, if live { MAX_LOG } else { 0 }) +
+                    std.num.max(workspace, floor ?? 0)
+                for request in requests {
+                    let required = ATTEMPT_METADATA + MAX_LOG + request
+                    for delta in 0..3 {
+                        let old = ATTEMPT_BUDGET - total - required + delta - 1
+                        let usage = WorkerUsage { active: 0, storage: storage_report(old, 0) }
+                        account_attempt(mut usage, log, workspace, floor)
+                        assert usage.active == if live { 1 } else { 0 }
+                        assert usage.storage.charged_bytes == old + ATTEMPT_METADATA + log + workspace
+                        assert usage.storage.charged_bytes + usage.storage.reserved_bytes == old + total
+                        assert storage_fits(usage.storage, request) == (delta <= 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "account_attempt saturates oversize entries without consuming another live reservation" {
+    let usage = WorkerUsage { active: 0, storage: storage_report(0, 0) }
+    account_attempt(mut usage, 0, 0, .Some(SCRATCH))
+    account_attempt(mut usage, std.u64.MAX, std.u64.MAX, .Some(SCRATCH))
+    assert usage.active == 2 && usage.storage.charged_bytes == std.u64.MAX
+    assert usage.storage.reserved_bytes == MAX_LOG + SCRATCH
+    assert usage.storage.remaining_bytes == 0 && !storage_fits(usage.storage, 0)
+}

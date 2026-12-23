@@ -300,6 +300,25 @@ def check(binary, tmp, trace):
             assert json.loads(reply)['dispatch'] == start['dispatch']
     print('WORKER node ID creation and recovery; ten admission cuts; reservation fenced, no launch')
 
+    # ENOSPC either side of pending rename: retain metadata on both cuts,
+    # reserve future writes only for the published attempt, never relaunch.
+    for n in (12, 13):
+        home = tmp / f'no-space-{n}'
+        identity = json.loads(cli(home, '__fleet', request=probe))['offer']['identity']
+        request = dict(start, identity=identity)
+        fail_at(home, worker, n, '__fleet', request=request, error='ENOSPC')
+        storage = json.loads(cli(home, 'storage'))
+        assert storage['charged_bytes'] == 256 * 1024
+        assert storage['reserved_bytes'] == (16 * 1024**2 if n == 13 else 0)
+        cli(home, '__fleet', request=request, ok=False)
+        if n == 13:
+            cli(home, 'cancel', '1-2')
+        assert json.loads(cli(home, 'storage'))['reserved_bytes'] == 0
+        cli(home, '__fleet', request=dict(request, id='2-2', args=['true']))
+        cli(home, 'attach', '2-2')
+        assert not (home / 'effects').exists()
+    print('SPACE pending ENOSPC retained both directories; only published attempt held log and scratch')
+
     # Use the last real reservation (pending, no spawn). Hold its sole supervisor
     # in the staged file flush: a busy lock permits a marker, not settlement.
     home = tmp / 'worker-13'
@@ -366,7 +385,8 @@ def check(binary, tmp, trace):
     cli(home, 'attach', '1-2', ok=False)
     assert 'full' in cli(home, 'nodes')
     assert not (home / 'effects').exists() and not (home / '1-2/claimed').exists()
-    print('STARTUP SIGKILL after pending rename: no launch; unknown, bounded attach and slot retained')
+    assert json.loads(cli(home, 'storage'))['reserved_bytes'] == 16 * 1024**2
+    print('STARTUP SIGKILL after pending rename: no launch; unknown, bounded attach, slot and storage retained')
 
     cli(home, 'cancel', '1-2')
     assert 'eligible' in cli(home, 'nodes')

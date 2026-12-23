@@ -349,6 +349,9 @@ priv fn attempt_id() -> str needs { std.sys.Process, std.sys.Clock } {
 priv fn submit(root: str, args: Vec<str>, name: Option<str> = .None) -> str
     needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     std.sys.Fs.with_lock("$root/admission.lock", .Exclusive) {
+        if !storage_fits(worker_usage(root)?.storage, 0) {
+            fail std.sys.io(.Denied, "storage_limit: check marrow storage on this worker")
+        }
         submit_at(root, attempt_id(), args, name, .None)?
     }?
 }

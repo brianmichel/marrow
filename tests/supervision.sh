@@ -33,6 +33,8 @@ done
 "$bin" doctor "$id" --json | grep -q '"state":"unsupervised"'
 "$bin" inspect "$id" | grep -q '"events":\["Start"\]'
 "$bin" nodes | grep -q full
+# A lost supervisor releases neither scratch nor the unused part of the log.
+"$bin" storage | grep -q "\"reserved_bytes\":$((16 * 1024 * 1024 - 7)),"
 if "$bin" cancel "$id" 2>/dev/null; then exit 1; fi
 test ! -e "$MARROW_HOME/$id/cancel"
 # The process survived loss of its supervisor. Never infer a terminal outcome.

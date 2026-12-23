@@ -116,12 +116,7 @@ priv fn inspect_node(root: str, identity: str, req: FleetRequest, cpus: u64) -> 
         if std.sys.which(tool, .AllowScripts) is .Some(_) { capabilities.push("tool:$tool") }
     }
     if std.sys.Fs.exists("/dev/nvidia0") ?? false { capabilities.push("gpu:nvidia") }
-    let active: u64 = 0
-    for id in attempt_ids(root)? {
-        let record = load_record("$root/$id")?
-        if record.code is .None { active += 1 }
-        else { sync_prelaunch_cancel("$root/$id", record)? }
-    }
+    let usage = worker_usage(root)?
     let hits: Vec<str> = []
     for file in req.workspace.inputs {
         if !hits.contains(file.digest) && cached(root, file) { hits.push(file.digest.clone()) }
@@ -133,7 +128,8 @@ priv fn inspect_node(root: str, identity: str, req: FleetRequest, cpus: u64) -> 
             ((!program.contains("/") || program.starts_with("/")) && std.sys.which(program, .AllowScripts) is .Some(_))
     }
     Offer { identity: identity.clone(), host: info.hostname.clone(), capabilities: move capabilities,
-        cpus: available_cpus(cpus, quota), ceiling: worker_ceiling(root)?, active, hits: move hits, executable }
+        cpus: available_cpus(cpus, quota), ceiling: worker_ceiling(root)?, active: usage.active,
+        storage: .Some(usage.storage), hits: move hits, executable }
 }
 
 priv fn verified_payload(file: Artifact, text: str) -> Vec<u8> fails { std.sys.IoError } {

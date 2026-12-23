@@ -19,6 +19,7 @@ priv struct Offer {
     pub cpus: u64,
     pub ceiling: u64 = 0,
     pub active: u64,
+    pub storage: Option<Storage> = .None,
     pub hits: Vec<str> = [],
     pub executable: bool,
 }
@@ -56,6 +57,10 @@ priv fn evaluate(member: Member, offer: Offer, requirements: Vec<str>, work: Wor
     if member.identity != offer.identity { result.reason = "identity changed"; return result }
     if member.drained { result.reason = "drained"; return result }
     if slots == 0 || slots > MAX_SLOTS || offer.active >= slots { result.reason = "full"; return result }
+    if offer.storage is .Some(storage) && !storage_fits(storage, workspace_floor(work)) {
+        result.reason = "storage_limit"
+        return result
+    }
     for need in requirements {
         if !offer.capabilities.contains(need) { result.reason = "missing $need"; return result }
     }

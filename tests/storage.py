@@ -1,4 +1,4 @@
-"""Bounded log and artifact pressure; no host volume exhaustion or operator state."""
+"""Bounded attempt, log and artifact pressure; no host volume exhaustion or operator state."""
 import base64
 import concurrent.futures
 import hashlib
@@ -127,8 +127,131 @@ def check(binary, home):
     print('OBJECT one of two writers admitted at boundary; no eviction, existing fetch and keyed replay intact')
 
 
+def admission(binary, home):
+    # No utilities on PATH. Only the workloads below name absolute executables.
+    env = dict(os.environ, MARROW_HOME=str(home), PATH=str(home / 'empty'))
+    budget, meta, scratch = 1024**3, 256 * 1024, 8 * 1024**2
+
+    def cli(*args, code=0, warning=b''):
+        p = subprocess.run([binary, *args], env=env, capture_output=True, timeout=10)
+        assert p.returncode == code and warning in p.stderr, (args, p)
+        return p.stdout.decode().strip()
+
+    def report(charged, reserved=0):
+        data = json.loads(cli('storage'))
+        assert data == dict(version=1, budget_bytes=budget, charged_bytes=charged, reserved_bytes=reserved,
+                            remaining_bytes=max(0, budget - charged - reserved)), data
+        return data
+
+    report(0)
+    cli('join', 'here', 'local')
+    original = ['schedule', '--key', 'saved', '--', '/bin/echo', 'old']
+    saved = cli(*original)
+    assert cli('attach', saved) == 'old'
+    report(meta + 4)
+    # An unpublished directory with a nested sparse file, a cycle and a FIFO.
+    nested = home / '1-1/work/nested'
+    nested.mkdir(parents=True)
+    (nested / 'link').symlink_to(nested)
+    os.mkfifo(nested / 'fifo')
+    pad = nested / 'pad'
+    base = 2 * meta + 4 + 3 * 4096
+    report(base)
+    a, b = home / 'one', home / 'two'
+    a.write_bytes(bytes(8192))
+    b.write_bytes(a.read_bytes())
+    args = ['--input', a, '--input', b, '--output', 'out', '--', '/bin/sh']
+    needed = meta + LOG + scratch + LOG + 2 * 8192
+    boundary = budget - base - needed
+    with pad.open('xb') as f:
+        f.truncate(boundary + 1)
+    rejected = json.loads(cli('schedule', '--key', 'denied', *args, code=1))
+    row, = rejected['candidates']
+    assert rejected['selected'] is None and row['reason'] == 'storage_limit'
+    assert row['offer']['storage'] == report(base + boundary + 1)
+    cli('lookup', 'denied', code=1)
+    os.truncate(pad, boundary)
+    plan = json.loads(cli('plan', *args))
+    assert plan['selected']['alias'] == 'here' and len(plan['candidates'][0]['offer']['hits']) == 1
+
+    def start(version, task, limit=False):
+        req = dict(version=version, op='start', id=task, identity=plan['selected']['identity'],
+                   workspace=plan['workspace'], args=['/bin/sh', '-c', 'printf data >out; printf go; exec /bin/sleep 30'])
+        if version > 1:
+            req['dispatch'] = 'a' * 48
+        return subprocess.run([binary, '__fleet'], input=json.dumps(req).encode(), env=env, capture_output=True,
+                              preexec_fn=limited if limit else None, timeout=10)
+
+    # A real short materialization leaves only the retained prefix and metadata charged.
+    assert start(2, '2-1', limit=True).returncode == 1
+    assert (home / '2-1/work/one').read_bytes() == bytes(4096) and not (home / '2-1/attempt.json').exists()
+    report(base + boundary + meta + 4096)
+    stale = start(3, '2-2')
+    assert stale.returncode == 1 and b'storage_limit' in stale.stderr and not (home / '2-2').exists()
+    os.truncate(pad, boundary - meta - 4096)
+    assert start(2, '2-1').returncode == 1  # still fenced
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(start, [1, 3], ['3-1', '3-2']))
+    assert sorted(p.returncode for p in results) == [0, 1], results
+    winner, = [json.loads(p.stdout)['id'] for p in results if not p.returncode]
+    loser = '3-1' if winner == '3-2' else '3-2'
+    assert not (home / loser).exists()
+    for _ in range(100):
+        if cli('logs', winner) == 'go':
+            break
+        time.sleep(.05)
+    assert cli('logs', winner) == 'go'
+    charged = budget - needed + meta + 2 * 8192 + 4096 + 2
+    report(charged, budget - charged)
+    for version in (1, 2, 3):
+        assert start(version, loser).returncode == 1 and not (home / loser).exists()
+    cli('run', '--', '/bin/echo', 'unexpected', code=1, warning=b'storage_limit')
+    cli('demo', code=1, warning=b'storage_limit')
+    print('ATTEMPT duplicate inputs, output and scratch fit exactly; short copy charged; one of two starts admitted')
+
+    # Existing evidence and operator control survive actual charges above the logical limit.
+    os.truncate(pad, budget)
+    assert json.loads(cli('storage'))['charged_bytes'] > budget
+    assert cli('lookup', 'saved') == cli(*original) == saved and cli('logs', saved) == 'old'
+    receipt = home / 'placements' / (saved + '.json')
+    receipt.write_text(json.dumps(dict(json.loads(receipt.read_bytes()), acknowledged=False)))
+    assert cli('reconcile', saved) == saved
+    assert saved in cli('history') and winner in cli('history')
+    cli('cancel', winner)
+    assert cli('attach', winner, code=130) == 'go'
+    assert json.loads(cli('storage'))['reserved_bytes'] == 0
+    assert 'storage_limit' in cli('nodes')
+    os.truncate(pad, boundary - meta - 4096)
+    report(charged)
+    recovered = cli('schedule', '--', '/bin/echo', 'recovered')
+    assert cli('attach', recovered) == 'recovered' and (home / winner / 'work/out').read_bytes() == b'data'
+    assert (home / '2-1/work/one').read_bytes() == bytes(4096)
+    print('RECOVERY over budget: history, replay, confirmation and cancel worked; fresh start after pressure eased')
+
+    # A stranded attempt can be inspected even if its reservation cannot be computed.
+    pending = home / '4-1'
+    (pending / 'work').mkdir(parents=True)
+    (pending / 'output').touch()
+    (pending / 'attempt.json').write_text(json.dumps(dict(version=2, program='sh', events=[], code=None)))
+    manifest = pending / 'workspace.json'
+    for bad in (None, '{', '{}', '{"version":1,"inputs":[]}', '{"version":2,"inputs":[],"outputs":[]}',
+                '{"version":1,"inputs":[],"outputs":["../bad"]}'):
+        if bad is not None:
+            manifest.write_text(bad)
+        cli('storage', code=1)
+        assert 'unavailable' in cli('nodes') and json.loads(cli('inspect', '4-1'))['events'] == []
+        cli('run', '--', '/bin/echo', 'unexpected', code=1)
+        assert start(1, loser).returncode == 1 and not (home / loser).exists()
+    manifest.write_text(json.dumps(plan['workspace']))
+    assert json.loads(cli('storage'))['reserved_bytes'] == needed - meta
+    print('ACCOUNTING invalid active manifests blocked new starts, not inspection; valid pending floor restored')
+
+
 if __name__ == '__main__':
     if not __debug__:
         raise SystemExit('Run without Python -O')
+    binary = Path(sys.argv[1] if len(sys.argv) > 1 else './marrow').resolve()
     with tempfile.TemporaryDirectory() as tmp:
-        check(Path(sys.argv[1] if len(sys.argv) > 1 else './marrow').resolve(), Path(tmp))
+        check(binary, Path(tmp))
+    with tempfile.TemporaryDirectory() as tmp:
+        admission(binary, Path(tmp))

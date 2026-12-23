@@ -66,6 +66,51 @@ first; never run an old writer against configured state. A v3 start uses the
 v2 dispatch tag and receipt format. Legacy controllers may plan against CPUs
 alone but cannot exceed a new worker's ceiling.
 
+## Attempt storage admission
+
+Each matching worker enforces a **logical 1 GiB admission budget** for attempt
+history and workspaces in one home. This is separate from object admission.
+Under `admission.lock` scan all attempt ID directories, including unpublished
+reservations. Probes and local `marrow storage` take the shared lock. Every
+start (including v1–3, explicit `run` and demos) checks under the exclusive
+lock before creating the directory and holds it through pending publication.
+Offers never reserve capacity. No deletion, history truncation, retry, new
+launch authority or change to cancellation, confirmation or keyed replay.
+
+- Charge 256 KiB per directory for control metadata (a fixed allowance, not
+  a measurement), the logical log length and the tree below `work`. Charge
+  each tree entry at least 4 KiB, including directories and special files;
+  count hard-linked names independently and never follow symlinks. A partial
+  materialization remains charged after interruption. Without a published
+  record no supervisor can start, so there is no future-write reservation.
+- For each nonterminal record, even pending or unsupervised, reserve enough
+  to bring its log to 8 MiB. For managed work also top up the **aggregate**
+  workspace to the requested envelope: every input copy (minimum 4 KiB per
+  name, even on cache hits), 8 MiB per declared output and 8 MiB scratch.
+  Count only the gap, never subtract excess from another reservation. A new
+  start needs the entire allowance, log and applicable envelope. Equality
+  fits. Observe the record before sampling files; an intervening completion
+  can conservatively retain a reservation. Re-sync prelaunch Cancel as for
+  slot admission. A terminal outcome releases only unused headroom.
+- Refuse accounting failures, including an unreadable tree, invalid UTF-8
+  within it, malformed records or inconsistent active manifests. Active
+  managed manifests must include version 1 and both file lists. A racing
+  workspace change can fail a scan. Recompute from disk after interruption;
+  no separate reservation file to expire. `storage` reports JSON v1 in bytes:
+  `budget_bytes`, `charged_bytes`, `reserved_bytes`, `remaining_bytes` (zero
+  when over). Sums saturate rather than wrap. New offers embed that versioned
+  observation as `storage`; insufficient capacity yields `storage_limit`.
+  Missing storage in historical offers retains the old slot-only evaluation.
+  Upgrade **all** writers: old workers do not enforce this limit.
+
+Assume private intact local state with the persistence and locking contract
+above, and trusted workloads without hostile path replacement. Scans cost
+history plus tree size, are not atomic with running commands and cannot
+constrain actual growth. The envelope is neither a quota nor a sandbox.
+Controller records, cache, manual working directories and other writers are
+outside this budget. No volume free-space or inode test: ENOSPC can still
+prevent even an outcome write. Keep evidence and investigate before retry.
+
 ## Deterministic placement
 
 Probe each node for OS, architecture, CPU count, available tools, active
@@ -74,7 +119,8 @@ unreachable, replaced, drained, full, incompatible or missing-tool candidates.
 Each task consumes one admission slot. Slots are a concurrency limit, not CPU
 isolation. A managed launch rechecks capabilities, remaining slots and input
 integrity under the target admission lock before reserving a fresh attempt
-directory. Manual local tasks count toward load but bypass fleet admission.
+directory. Manual local tasks count toward load and bypass fleet slot
+admission, but still require attempt storage.
 
 Locality: prefer fewer missing bytes, then lower utilization (active / slots).
 Spread: reverse those criteria. Resolve ties by lexical alias, independent of
