@@ -1,6 +1,8 @@
 namespace marrow
 
 priv const MAX_BLOB: u64 = 8388608
+priv const OBJECT_BUDGET: u64 = 1073741824
+priv const OBJECT_LIMIT: str = "artifact_limit: object store would exceed 1 GiB (minimum 64 KiB per file)"
 
 @derive(std.Json, Eq)
 priv struct Artifact {
@@ -85,10 +87,29 @@ priv fn matches(file: Artifact, data: [u8]) -> bool {
     valid_artifact(file) && file.size == data.len() && fingerprint(data) == file.digest
 }
 
+priv fn charge_object(remaining: u64, size: u64) -> u64 fails { std.sys.IoError } {
+    let charge = std.num.max(size, 65536)
+    if charge > remaining { fail std.sys.io(.Denied, OBJECT_LIMIT) }
+    remaining - charge
+}
+
 priv fn publish(root: str, file: Artifact, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
     if !matches(file, data) { fail std.sys.io(.Invalid, "artifact verification failed") }
-    std.sys.Fs.make_dir_all("$root/objects")?
-    std.sys.Fs.write_atomic("$root/objects/${file.digest}", data)?
+    let dir = "$root/objects"
+    std.sys.Fs.with_lock("$root/objects.lock", .Exclusive) {
+        if !cached(root, file) {
+            std.sys.Fs.make_dir_all(dir)?
+            if std.sys.Fs.stat(dir)?.kind != .Dir { fail std.sys.io(.Invalid, dir) }
+            // Charge the staging sibling as well as any old copy until rename.
+            let remaining = charge_object(OBJECT_BUDGET, file.size)?
+            for entry in std.sys.Fs.list(dir)? {
+                let info = std.sys.Fs.stat("$dir/${entry.name}")?
+                if info.kind != .File { fail std.sys.io(.Invalid, "non-file in object store") }
+                remaining = charge_object(remaining, info.len)?
+            }
+            persist("$dir/${file.digest}", data)?
+        }
+    }?
 }
 
 priv fn read_object(root: str, file: Artifact) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -109,20 +130,23 @@ priv fn capture(root: str, path: str) -> Artifact needs { std.sys.Fs } fails { s
     if !portable(name) { fail std.sys.io(.Invalid, "invalid artifact name: $path") }
     let data = bounded_file(path)?
     let file = Artifact { name: name.clone(), size: data.len(), digest: fingerprint(data) }
-    if !cached(root, file) { publish(root, file, data)? }
+    publish(root, file, data)?
     file
 }
 
 priv fn write_new(path: str, bytes: [u8], executable: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
     let mode: u32 = if executable { 0o700 } else { 0o600 }
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, mode)?
-    std.sys.Fs.write_all(fd, bytes) catch {
-        std.sys.IoError { kind, path: p } => {
+    try {
+        std.sys.Fs.write_all(fd, bytes)?
+        std.sys.Fs.sync(fd, .Stable)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
             std.sys.Fs.close_quiet(move fd)
-            fail std.sys.io(kind, p)
+            fail std.sys.io(kind, "file may be incomplete: $path")
         },
     }
-    std.sys.Fs.close(move fd)?
+    std.sys.Fs.close(move fd) catch { e => fail e.with_path("file may be incomplete: $path") }
 }
 
 priv fn materialize(root: str, dir: str, program: str, work: Workspace)
@@ -140,5 +164,5 @@ priv fn collect(root: str, dir: str) needs { std.sys.Fs } fails { std.sys.IoErro
     if !valid_workspace(work) { fail std.sys.io(.Invalid, "invalid workspace") }
     let files: Vec<Artifact> = []
     for name in work.outputs { files.push(capture(root, "$dir/work/$name")?) }
-    std.sys.Fs.write_atomic("$dir/results.json", std.json.encode(Results { version: 1, files: move files }))?
+    persist("$dir/results.json", std.json.encode(Results { version: 1, files: move files }))?
 }

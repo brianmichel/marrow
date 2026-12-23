@@ -45,7 +45,8 @@ cmp README.md "$MARROW_HOME/$id.result.md"
 `schedule` probes again and runs in a fresh directory, **not a sandbox**. Repeat
 `--input PATH` and `--output NAME` for up to 16 files each, 8 MiB per file.
 Use distinct flat names (letters, digits, `.`, `_`, `-`). `fetch` verifies
-content and refuses to overwrite an existing destination.
+content and refuses to overwrite an existing destination. A storage error can
+leave a partial destination; check the exit status and use a new path to retry.
 
 To grow the fleet, install a matching `marrow` on each [target](#run-on-a-target),
 then register it with `./marrow join arm container:marrow-lab` or
@@ -147,7 +148,7 @@ Open the private link it prints. Press **/** to search by task name, program or
 ID, then **↑/↓** or **j/k** to navigate. Filter by state, inspect events or JSON,
 pause and copy output, start a demo or cancel an attempt. The outcome strip
 shows up to 32 recent attempts, newest on the right. Both monitors preview
-the last 16 KiB; `logs` prints the full output.
+the last 16 KiB; `logs` prints the full retained log.
 In the browser, switch to **Fleet** for the last observed inventory and the
 32 latest placement decisions. Expand one to see why each node was selected
 or rejected. Run `./marrow nodes` to refresh observations. The **Tasks** tab
@@ -180,14 +181,36 @@ vector in the submitting directory with your environment and no stdin. This is
 root defaults to `~/.marrow`; override it with an absolute `MARROW_HOME`.
 Records store the executable, optional task name (up to 80 bytes), lifecycle
 and timing, not arguments or environment. Don't put secrets in task names.
-Logs can still contain sensitive data and are not rotated. If a supervisor dies
-after claiming a new attempt, `status` and both monitors show **unsupervised**.
+Logs can still contain sensitive data and are not rotated. If a supervisor dies,
+its output pipe closes. Work can survive, but further writes can fail or kill
+the writer. After claim, `status` and both monitors show **unsupervised**.
 `attach` drains available output, warns and exits 125. The workload may still
 be running. Check the node before retrying; Marrow keeps its slot reserved and
 refuses cancellation on known supervisor loss. Before claim or without lock
 evidence, `attach` allows about two seconds for startup, then warns and exits
 125 if supervision is still **unknown**. A hung lock holder can still leave
 `attach` waiting; Ctrl-C detaches. Use `doctor ID` to investigate.
+
+### Storage limits
+
+- New attempts can write **8 MiB combined stdout and stderr**. The next byte
+  stops the group, keeps the prefix and fails the attempt with code 125 and
+  `log_limit`. No outputs are collected. `logs` and `attach` warn on stderr;
+  `inspect` and `doctor` distinguish this from a command returning 125. A
+  descendant keeping the output pipe open can delay completion; use `cancel`
+  for a hard stop. Cancellation can lose output still in transit.
+- Each home admits **1 GiB of cached artifacts**, charging at least 64 KiB per
+  file, including staging and the old copy during repair. Verified hits still
+  work when full. Marrow refuses new objects with `artifact_limit` rather
+  than evicting old ones.
+  A task can finish its command but fail collecting outputs. Check `doctor ID`
+  and storage before acting; resubmission can repeat side effects.
+
+Upgrade all writers first. These [log](docs/specifications/local.md#bounded-capture)
+and [object](docs/specifications/fleet.md#object-admission) limits do **not**
+reserve disk space or bound aggregate history, workspaces or files written by
+commands. Monitor free space. An actual full disk can prevent recording even
+the failure; never assume an incomplete attempt is safe to repeat.
 
 ## Run on a target
 
@@ -237,6 +260,7 @@ python3 tests/submissions.py  # concurrent clients and lost responses
 python3 tests/doctor.py       # missing evidence, damaged files and bounded attach
 python3 tests/admission.py    # worker limits and stale starts; requires at least two CPUs
 python3 tests/persistence.py  # isolated file-size limit; Linux sync faults run in fleet --build
+python3 tests/storage.py      # bounded output, partial writes and concurrent object admission
 # Optional, on a running disposable target:
 sh tests/target.sh container:marrow-lab ./marrow
 # Apple Silicon, Apple container running, x86 translation, Python 3 and network:

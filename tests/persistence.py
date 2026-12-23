@@ -17,7 +17,7 @@ def limited_file():
 
 
 def check(binary, tmp, trace):
-    def cli(home, *args, request=None, ok=True, limit=False, cut=0, error='ENOSPC', diagnostic=None):
+    def cli(home, *args, request=None, ok=True, limit=False, cut=0, error='ENOSPC', diagnostic=None, handled=False):
         command = [binary, *args]
         if cut:
             # Trace only this process. Do not inject into probes, supervisors or workloads.
@@ -29,11 +29,11 @@ def check(binary, tmp, trace):
                            preexec_fn=limited_file if limit else None, timeout=15)
         if cut:
             log = (tmp / 'trace').read_text()
-            assert not p.stdout and p.returncode != 0, (command, log, p)
+            assert not p.stdout, (command, log, p)
             if error == 'SIGKILL':
                 assert p.returncode == -signal.SIGKILL, p
             else:
-                assert f'= -1 {error} ' in log and p.returncode == 1, (log, p)
+                assert f'= -1 {error} ' in log and p.returncode == (0 if handled else 1), (log, p)
             if diagnostic:
                 assert diagnostic in p.stderr, p
             # Compare each actual fsync prefix to the model below, including descriptor paths.
@@ -151,22 +151,46 @@ def check(binary, tmp, trace):
     assert not (home / 'effects').exists() and not (home / '1-2/claimed').exists()
     print('STARTUP SIGKILL after pending rename: no launch; unknown, bounded attach and slot retained')
 
-    for n in range(1, 6):
-        home = tmp / f'supervisor-{n}'
+    def reserved(home):
         home.mkdir(mode=0o700)
         directory = home / '1-2'
         directory.mkdir()
+        (directory / 'output').touch()
         (directory / 'attempt.json').write_text(json.dumps(dict(version=2, program='sh', events=[], code=None)))
-        fail_at(home, [attempt, pending, attempt, pending, attempt], n, '__supervise', '1-2', *command)
+        return directory
+
+    supervisor = [attempt, pending, attempt, attempt + '/output']
+    for n in (1, 2, 3, 5, 6):
+        home = tmp / f'supervisor-{n}'
+        reserved(home)
+        fail_at(home, supervisor + [pending, attempt], n, '__supervise', '1-2', *command)
         assert (home / 'effects').exists() == (n >= 4)
         record = json.loads(cli(home, 'inspect', '1-2'))
-        assert record['events'] == ([] if n <= 2 else ['Start'] if n <= 4 else ['Start', 'Succeed'])
+        assert record['events'] == ([] if n <= 2 else ['Start'] if n <= 5 else ['Start', 'Succeed'])
         cli(home, '__supervise', '1-2', *command, ok=False)
         if n <= 3:
             assert not (home / 'effects').exists()
         else:
             assert (home / 'effects').read_text() == 'ran\n'
     print('SUPERVISOR five claim, Start and completion cuts; no launch before barriers, no relaunch')
+
+    collection = supervisor + [r'@/objects/\.[a-f0-9]{64}\.blood-tmp-.*', '@/objects',
+                               attempt + r'/\.results\.json\.blood-tmp-.*', attempt]
+    for n in range(4, 9):
+        home = tmp / f'collection-{n}'
+        directory = reserved(home)
+        (directory / 'work').mkdir()
+        (directory / 'workspace.json').write_text(json.dumps(dict(version=1, outputs=['result'])))
+        # The detached supervisor handles these faults by publishing Fail, not by failing its CLI.
+        paths = cli(home, '__supervise', '1-2', 'sh', '-c', 'echo log; echo content >result', cut=n, handled=True)
+        assert all(re.fullmatch(p.replace('@', home.name), path) for p, path in zip(collection[:n], paths)), paths
+        assert paths[-1] == f'{home.name}/1-2' and len(paths) >= n + 2, paths
+        issue = 'log_no_space' if n == 4 else 'artifact_no_space'
+        obs = json.loads(cli(home, 'doctor', '1-2', '--json'))['reports'][0]['observation']
+        assert obs == dict(state='failed', phase='failed', code=125, issues=[issue]), obs
+        assert (directory / 'results.json').exists() == (n == 8)
+        assert cli(home, 'attach', '1-2', ok=False).startswith('log')
+    print('STORAGE ENOSPC at log, object and results flushes: recorded failure, never success')
 
 
 if __name__ == '__main__':

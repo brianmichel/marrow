@@ -45,8 +45,12 @@ unreferenced staging files or an incomplete reservation.
 
 These are ordering rules for authorization and acknowledgement, not snapshot
 isolation for observers. History and monitors can see a whole replacement
-before the directory sync completes. Inputs, artifacts, output bytes, result
-manifests, cancellation requests and inventory snapshots are outside the
-control-record guarantee. No physical power-loss proof, recovery from media
+before the directory sync completes. New [objects and result manifests](fleet.md#object-admission)
+use the staged control writer to surface storage errors. Check file sync on
+fresh input copies, fetch destinations and [logs](local.md#bounded-capture)
+before reporting success. This does not sync all ancestor entries, re-flush
+verified hits or establish a durable snapshot across files. Cancellation
+requests and inventory snapshots are also outside the control-record guarantee.
+No physical power-loss proof, recovery from media
 failure, protection against lying storage, or exactly-once external effects.
 Treat storage errors as requiring investigation, not evidence of nonexecution.

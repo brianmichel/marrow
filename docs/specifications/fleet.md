@@ -112,8 +112,33 @@ The supervisor captures declared outputs only after exit zero and before
 publishing success. A missing, oversized or symlink output fails collection.
 Fetch requires a successful attempt and a declared output, verifies returned
 bytes and creates a new destination (never overwrites). This is not a sandbox:
-workloads run with the target user's authority. No automatic deletion, quotas,
-replication, directory transfer or promise of fsync on power loss.
+workloads run with the target user's authority. No automatic deletion,
+replication, directory transfer or physical power-loss guarantee.
+
+### Object admission
+
+On both controller and worker serialize all object publications (including
+plan, transfer, collection, repair and fetch) under `objects.lock` in that
+home. Reuse a verified hit without writing. For a miss, reserve the new
+object against a fixed 1 GiB budget by scanning `objects` under the lock;
+charge every regular entry and the incoming sibling its logical size or
+64 KiB, whichever is larger. This caps small-file counts as well as payload.
+Count abandoned staging files and the old copy during repair. Reject unreadable
+accounting or nonregular entries and refuse excess before staging. Keep the
+lock through stable publication. Never evict. After a crash recompute, don't
+rely on an in-memory reservation. Existing homes at or above budget retain
+read access and verified hits; no new object fits. Upgrade all writers first.
+
+No reservation across a manifest or before execution. An earlier object can
+remain after a later failure. A rejected input or transfer stops that operation;
+a failed local cache insertion stops fetch before destination creation. Report
+a failed destination write; the exclusively created destination may be partial,
+never overwrite it. A failed output publication or results write prevents
+success and fetch. Distinguish admission refusal from ENOSPC and from a failed
+command. This is a logical object budget, not free-space prediction, a quota on
+workspaces, history or user files, or protection from arbitrary workload writes.
+Assume one private home with intact locks and no outside changes as in
+[persistence](persistence.md).
 
 ## Diagnosing a placement
 

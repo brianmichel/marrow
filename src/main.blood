@@ -133,10 +133,19 @@ priv fn output(dir: str, follow: bool) -> u8
             std.sys.Stdio.write_out(buf.view_of())?
             buf.clear()
         }
-        if !follow { return 0 }
+        if !row.record.issue.is_empty() {
+            std.sys.Stdio.eprintln("marrow: ${issue_message(row.record.issue)}")
+        }
+        if row.record.version == 3 && row.state == "cancelled" && row.record.events.contains(.Start) {
+            std.sys.Stdio.eprintln("marrow: cancelled; log may be incomplete")
+        }
+        if !follow {
+            if row.state == "unsupervised" { std.sys.Stdio.eprintln("marrow: supervisor lost; log may be incomplete") }
+            return 0
+        }
         if row.record.code is .Some(code) { return code }
         if row.state == "unsupervised" {
-            std.sys.Stdio.eprintln("marrow: supervisor lost; work may still be running")
+            std.sys.Stdio.eprintln("marrow: supervisor lost; log may be incomplete and work may still be running")
             return 125
         }
         if row.state == "unknown" {

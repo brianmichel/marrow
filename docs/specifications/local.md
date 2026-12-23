@@ -15,18 +15,52 @@ an attempt-private workspace on the selected node with that account's
 environment. The supervisor collects declared outputs before recording
 success. Collection failure changes exit zero to 125. See [fleet](fleet.md).
 
-The supervisor records Start before launching. It redirects both output streams
-to one file and owns the child process group. A cancel request is a marker,
+The supervisor records Start before launching. It captures both output streams
+through one pipe and owns the child process group. A cancel request is a marker,
 not a signal sent using a stored PID. Whichever the supervisor observes first,
 an exit or a cancellation, determines the outcome. Cancel before launch prevents
 execution. Otherwise record Cancel, abort and reap the group, then record Fail
-to settle Cancelled. On launch error report Failed with exit code 127.
+to settle Cancelled. On launch error report Failed with exit code 127 unless
+writing the diagnostic itself fails (capture failure).
 
 Replace the short ordered event list atomically on each change. Readers replay
 it using the pure attempt machine. A CLI disconnect cannot change the attempt.
 A supervisor crash or power loss can leave an incomplete record; never
 automatically relaunch based on silence. Follow the [persistence barriers](persistence.md)
 before granting launch authority; there is no automatic crash recovery.
+
+## Bounded capture
+
+For new attempts the supervisor is the only log writer. Before launching,
+require an empty regular log open for writing. Stream bytes without
+text conversion or whole-log buffering. Allow 8 MiB of combined stdout and
+stderr per attempt, inclusive. Before each write check the remaining budget;
+write at most the fitting prefix. On the first excess byte stop the process
+group and fail with 125, even if the leader already exited zero. Do not collect
+outputs. Never rotate or rewrite a prefix. Supervisor launch and collection
+diagnostics must fit in full or stay out of the file. No independent writer
+may append to it. Check writes, stable file sync and close before success.
+
+Require both pipe EOF and child exit for normal completion. Check cancellation
+between bounded reads, during idle waits and after early EOF. A descendant
+holding a pipe open can keep an attempt running until cancellation. A hard
+stop can discard bytes still in transit; warn readers after cancellation of
+started work. Loss of the supervisor closes the reader: further writes can
+raise SIGPIPE. Already stored bytes remain, but
+neither a complete stream nor termination can be inferred. Workloads requiring
+seekable stdout or outliving the supervisor with working stdout are unsupported.
+
+Record v3 adds `issue` (empty normally). Only a recorded failure with code 125
+may carry `log_limit`, `log_no_space`, `log_io`, `artifact_limit`,
+`artifact_no_space` or `collection_failed`. Distinguish these from commands
+returning 125. Report the issue in `inspect`, `doctor` and on stderr for
+`logs` and `attach`, never by overwriting command bytes. A capture error
+aborts the group. If even the terminal record cannot be written, normal
+supervisor-loss rules apply; absence of a diagnosis never establishes success.
+Read v1–2 records and their logs as before, without imposing a read limit.
+Use matching writers; older supervisors and already running commands retain
+the old behavior. This bounds one log, not aggregate history, external files,
+processes escaping the group, blocked I/O or a hostile same-account writer.
 
 ## Supervisor loss
 

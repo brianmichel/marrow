@@ -84,6 +84,7 @@ priv fn diagnose_attempt(root: str, id: str, pin: Option<FleetRequest>) -> Obser
     }
     let obs = Observation { state: row.state.clone(), phase: .Some(state_name(row.record)), code: row.record.code }
     if !row.issue.is_empty() { obs.issues.push(row.issue.clone()) }
+    if !row.record.issue.is_empty() { obs.issues.push(row.record.issue.clone()) }
     let output = try std.sys.Fs.stat("$dir/output")
     if !(output is .Ok(data) && data.kind == .File) { obs.issues.push("missing_or_invalid_log") }
     check_workspace(root, dir, pin, mut obs)
@@ -142,6 +143,7 @@ priv fn advice(report: Report) -> str {
     if obs.issues.contains("unclaimed") { return "Startup not confirmed. Check the worker before retrying; the slot remains occupied." }
     if obs.issues.contains("orphaned_receipt") { return "No attempt found. Check marrow explain $id and worker storage; do not redispatch." }
     if obs.state == "unknown" { return "Recheck the original worker and storage; do not assume failure or retry." }
+    if obs.issues.contains("log_limit") { return "Review the retained prefix with marrow logs $id; output exceeded 8 MiB." }
     if !obs.issues.is_empty() { return "Check worker storage and verified backups; preserve the attempt." }
     if report.acknowledged == .Some(false) { return "Check marrow explain $id; for tagged dispatches use marrow reconcile $id, never resubmit." }
     if obs.state == "failed" { return "Review marrow logs $id and marrow inspect $id." }

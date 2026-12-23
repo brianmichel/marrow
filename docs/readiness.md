@@ -10,7 +10,7 @@ protocol or runtime require rerunning relevant checks.
 | Dispatch and recovery | [Fleet run](evidence/fleet.md), [submission faults](../tests/submissions.py), [handoff model](../src/target_tests.blood), [startup and supervisor loss](#read-only-diagnosis), [dispatch sync cuts](#dispatch-sync-cuts) | Recovery after startup loss, hung supervisors, power-loss ordering, verified backup and restore, safe operator reconciliation |
 | Placement and capacity | [Bounded scheduler](../src/scheduler_tests.blood), [worker ceilings and stale probes](#worker-admission) | Resource pressure, changing CPU quotas, sustained contention and scale tests |
 | Replicated control | [Authority boundary](adr/0002-fleet-authority.md) | Model partitions, terms, quorum changes and restart; implement and test replicated state, snapshots and fencing before HA claims |
-| Execution and storage | [Verified transfer](specifications/fleet.md), [file limit and injected ENOSPC](#dispatch-sync-cuts) | Isolation, bounded output and disk usage, retention that preserves live attempts and submission bindings, sustained volume exhaustion and recovery |
+| Execution and storage | [Verified transfer](specifications/fleet.md), [bounded logs and objects](#bounded-logs-and-objects), [dispatch faults](#dispatch-sync-cuts) | Isolation, aggregate history and workspace limits, retention that preserves live attempts and submission bindings, sustained volume exhaustion and recovery |
 | Identity and delegation | Pinned node and dispatch IDs, loopback access controls, [SSH lab transport](specifications/target.md) | Reviewed post-quantum authentication and transport, enrollment, revocation and least-authority agent grants; never substitute random tags for authentication |
 | Operations | Local CLI, [diagnosis](#read-only-diagnosis) and [dashboard](specifications/monitor.md) | Fleet health monitoring, clean upgrade/rollback and recovery drills |
 | Release and performance | Native Apple Silicon and Linux ARM64, translated Linux x86-64 | Native x86-64 evidence, reproducible build and provenance checks, sustained fault and load runs against [budgets](architecture.md) |
@@ -31,6 +31,7 @@ python3 tests/submissions.py
 python3 tests/doctor.py
 python3 tests/admission.py  # requires at least two available CPUs
 python3 tests/persistence.py
+python3 tests/storage.py
 python3 -u tests/fleet.py --build
 git diff --check
 ```
@@ -40,6 +41,43 @@ access. Its output identifies the exact binaries tested. Use disposable state;
 never corrupt, stop or replace an operator's nodes to exercise a failure path.
 Do not report skipped gates as passing. Record the platform, workload, failure
 injection, expected result, observed result and remaining limits for each drill.
+
+## Bounded logs and objects
+
+2026-12-23, Blood 0.0.19: [attempt v3 and pipe lifecycle](specifications/local.md#bounded-capture),
+[object admission](specifications/fleet.md#object-admission).
+`python3 -u tests/fleet.py --build` passed on Apple Silicon macOS 27.2.1,
+Ubuntu 24.04 ARM64 and translated Linux x86-64. Both native platforms passed
+18 Blood tests. The [bounded checks](../src/persistence_tests.blood) compared
+125 two-chunk traces (capacity 0–4, lengths 1–5) to the expected prefix and
+first overflow, and 64 object charge cases through the largest unsigned size.
+
+- On both native platforms [CLI tests](../tests/storage.py) retained exactly
+  8 MiB of binary output. One excess byte across stdout and stderr stopped a
+  command with a pending sleep, kept the prefix, reported `log_limit` and
+  prevented collection and fetch. Collection failure at exactly 8 MiB did not
+  extend the log. Ordinary exit 125 carried no issue. A larger legacy log was
+  readable and a supervisor refused to overwrite it or launch. The [translated
+  worker](../tests/fleet.py) returned the same overflow prefix and diagnosis.
+- Early EOF and an inherited open pipe both allowed cancellation. After
+  [supervisor SIGKILL](../tests/supervision.sh) the earlier prefix remained,
+  a surviving command wrote a separate marker and the slot stayed reserved.
+  Unlike the earlier direct-file test below, later stdout is not guaranteed.
+- A 4 KiB child-only file limit yielded a visible partial log and `log_io`,
+  no published input, and a failed partial fetch that a second fetch could
+  not overwrite. A sparse abandoned sibling left one 64 KiB charge available:
+  one of two concurrent worker stores succeeded. Further input and collection
+  failed, with earlier objects, logs, key bindings and verified fetch intact.
+- On Linux ARM64 [strace](../tests/persistence.py) injected ENOSPC at each
+  of five flushes: log, object file and directory, results file and directory.
+  Every case reported failure 125 and `log_no_space` or `artifact_no_space`,
+  including after rename. The terminal record itself had room in these cases.
+
+These are per-attempt log and per-home logical object bounds, not quotas on
+all disk use. Admission scans the object directory on each miss. No retention
+or automatic reclamation. No test filled a real volume, blocked I/O indefinitely,
+exhausted inodes, tested a hostile writer or proved durability across power
+loss. Native x86-64, sustained pressure and safe recovery remain open.
 
 ## Read-only diagnosis
 

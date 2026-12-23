@@ -30,3 +30,38 @@ test "persist fails closed on either side of rename and recovery retries the dir
         sync_record(path)?
     }
 }
+
+test "write_chunk keeps exactly the fitting prefix and signals the first excess byte" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let path = tmp.join("log")?
+        let data = "abcdefghij"
+        for cap in 0..=4 {
+            for a in 1..=5 {
+                for b in 1..=5 {
+                    let fd = std.sys.Fs.open(path, .Truncate)?
+                    defer std.sys.Fs.close(move fd)?
+                    let left = cap
+                    let first = write_chunk(fd, mut left, data[0..a])?
+                    assert first == (a <= cap)
+                    let complete = first && write_chunk(fd, mut left, data[a..a+b])?
+                    assert complete == (a + b <= cap)
+                    let expected = if complete { a + b } else { cap }
+                    assert left == cap - expected && std.sys.Fs.read_text(path)? == data[0..expected]
+                }
+            }
+        }
+    }
+}
+
+test "charge_object reserves at least one unit and rejects oversized entries without wraparound" {
+    let sizes: Vec<u64> = [0, 1, 65535, 65536, 65537, MAX_BLOB, OBJECT_BUDGET, std.u64.MAX]
+    for left in sizes {
+        for size in sizes {
+            let next = try charge_object(left, size)
+            if left < 65536 || size > left { assert next.is_err() }
+            else { assert next is .Ok(rest) && rest + (if size < 65536 { 65536 } else { size }) == left }
+        }
+    }
+}

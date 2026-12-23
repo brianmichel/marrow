@@ -8,9 +8,10 @@ trap 'rm -rf "$MARROW_HOME"' EXIT
 "$bin" capacity 1
 "$bin" join here local
 id=$("$bin" schedule --key crash -- sh -c '
+    echo before
     echo "$PPID" > "$MARROW_HOME/parent"
     while [ ! -e "$MARROW_HOME/proceed" ] && [ -d "$MARROW_HOME" ]; do sleep 0.1; done
-    echo survived
+    echo survived > "$MARROW_HOME/effect"
 ')
 i=0
 until test -s "$MARROW_HOME/parent"; do
@@ -20,6 +21,9 @@ read -r supervisor < "$MARROW_HOME/parent"
 case "$supervisor" in ''|*[!0-9]*|0|1) exit 1;; esac
 ps -p "$supervisor" -o command= | grep -F "${bin##*/} __supervise $id " >/dev/null
 "$bin" status "$id" | grep -q running
+until "$bin" logs "$id" | grep -q before; do
+    i=$((i+1)); test "$i" -lt 60; sleep 0.1
+done
 kill -KILL "$supervisor"
 i=0
 until "$bin" status "$id" | grep -q unsupervised; do
@@ -34,13 +38,14 @@ test ! -e "$MARROW_HOME/$id/cancel"
 # The process survived loss of its supervisor. Never infer a terminal outcome.
 touch "$MARROW_HOME/proceed"
 i=0
-until "$bin" logs "$id" | grep -q survived; do
+until test -s "$MARROW_HOME/effect"; do
     i=$((i+1)); test "$i" -lt 30; sleep 0.1
 done
 code=0
 "$bin" attach "$id" > "$MARROW_HOME/out" 2> "$MARROW_HOME/err" || code=$?
 test "$code" -eq 125
-grep -q survived "$MARROW_HOME/out"
+grep -q before "$MARROW_HOME/out"
+grep -q survived "$MARROW_HOME/effect"
 grep -q 'supervisor lost' "$MARROW_HOME/err"
 "$bin" status "$id" | grep -q unsupervised
 printf 'Supervisor loss detected; surviving work not relaunched, cancelled or marked terminal.\n'

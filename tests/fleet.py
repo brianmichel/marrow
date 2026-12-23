@@ -33,6 +33,7 @@ def build(suffix):
     print(run('python3', ROOT / 'tests/submissions.py').decode().strip())
     print(run('python3', ROOT / 'tests/admission.py', BIN).decode().strip())
     print(run('python3', ROOT / 'tests/doctor.py', BIN).decode().strip())
+    print(run('python3', ROOT / 'tests/storage.py', BIN).decode().strip())
     name = 'marrow-builder-' + suffix
     tools = ROOT / '.tools'
     tools.mkdir(exist_ok=True)
@@ -63,6 +64,7 @@ def build(suffix):
             print(execute('sh', f'tests/{test}.sh', './marrow-arm64').decode().strip())
         print(execute('python3', 'tests/admission.py', './marrow-arm64').decode().strip())
         print(execute('python3', 'tests/doctor.py', './marrow-arm64').decode().strip())
+        print(execute('python3', 'tests/storage.py', './marrow-arm64').decode().strip())
         print(execute('python3', 'tests/persistence.py', './marrow-arm64', '--trace').decode().strip())
         print(execute('sh', 'tests/loopback.sh', name).decode().strip())
         for arch in ('arm64', 'x64'):
@@ -195,6 +197,10 @@ def fleet(tmp, arm, x86):
         task = schedule('--require', 'linux,arm64', '--output', 'missing', '--', *cmd)
         assert b'collecting outputs' in wait(task, 125)
     print('SAFETY rejects symlinks, traversal, duplicate names, oversized inputs, missing outputs and overwrite')
+    noisy = schedule('--require', 'linux,x86_64', '--', 'head', '-c', '8388609', '/dev/zero')
+    assert wait(noisy, 125) == bytes(8388608)
+    assert observation(noisy)['issues'] == ['log_limit']
+    print('OUTPUT translated worker retained 8 MiB and reported excess through pinned diagnosis')
 
     # The second controller has its own lock. Admission must still be atomic at x86.
     other = tmp / 'second'
