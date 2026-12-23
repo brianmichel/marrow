@@ -42,6 +42,7 @@ def build(suffix, release_compiler):
     assert (ROOT / 'package.lock').read_bytes() == lock, 'Mac lock drift'
     print(run('python3', ROOT / 'tests/submissions.py').decode().strip())
     print(run('python3', ROOT / 'tests/recovery.py', BIN).decode().strip())
+    print(run('python3', ROOT / 'tests/environment.py', BIN).decode().strip())
     print(run('python3', ROOT / 'tests/transport.py', BIN).decode().strip())
     print(run('python3', ROOT / 'tests/admission.py', BIN).decode().strip())
     print(run('python3', ROOT / 'tests/doctor.py', BIN).decode().strip())
@@ -89,6 +90,7 @@ def build(suffix, release_compiler):
         print(execute('python3', 'tests/doctor.py', './marrow-arm64').decode().strip())
         print(execute('python3', 'tests/health.py', './marrow-arm64').decode().strip())
         print(execute('python3', 'tests/recovery.py', './marrow-arm64').decode().strip())
+        print(execute('python3', 'tests/environment.py', './marrow-arm64').decode().strip())
         print(execute('python3', 'tests/storage.py', './marrow-arm64').decode().strip())
         print(execute('python3', 'tests/persistence.py', './marrow-arm64', '--trace').decode().strip())
         print(execute('sh', 'tests/loopback.sh', name).decode().strip())
@@ -156,6 +158,12 @@ def fleet(tmp, arm, x86):
     assert plan('--require', 'linux,tool:tr', '--', 'uname')['selected']['alias'] == 'arm'
     assert not cli('placements')
     print('PLAN duplicate aliases/endpoints rejected; missing tool rejected; lexical tie = arm; no launch')
+
+    clean = schedule('--env', 'clean', '--require', 'linux,x86_64,tool:sh', '--', 'sh', '-c',
+                     'test -z "${HOME+x}${MARROW_HOME+x}" && sh -c \'printf %s "$PATH"\'')
+    assert wait(clean) == b'/usr/bin:/bin'
+    assert decision(clean)['plan']['selected']['alias'] == 'x86' and observation(clean)['issues'] == []
+    print('ENV translated worker and nested shell used the clean managed profile')
 
     # Replay one complete wire request with the same ID. Observe only one accepted execution.
     replay_id = f'{time.time_ns()}-42'

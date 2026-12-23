@@ -16,6 +16,7 @@ Marrow · task execution
   marrow schedule [OPTIONS] -- PROGRAM [ARGS...]   Place and run in a new workspace
       --require linux,arm64,tool:git   --policy locality|spread   --name LABEL
       --input PATH   --output NAME     Repeat for multiple files
+      --env clean|inherit         Only PATH=/usr/bin:/bin or worker environment (default)
       --key KEY                    Deduplicate submissions in this controller home
   marrow lookup KEY                Find the original scheduled ID offline
   marrow backup FILE               Save a new controller-only backup outside the home
@@ -239,11 +240,11 @@ priv fn cli(args: Vec<str>, direct: bool = false) -> u8
     if args.len() >= 2 && valid_id(args[1]) {
         let id = args[1]
         let dir = "$root/$id"
-        if verb == "__supervise" && args.len() >= 3 {
+        if (verb == "__supervise" || verb == "__supervise-clean") && args.len() >= 3 {
             // A delayed invocation must not recreate a missing lock on an old claim.
             if std.sys.Fs.exists("$dir/claimed")? { fail std.sys.io(.Exists, "$dir/claimed") }
             std.sys.Fs.with_lock("$dir/supervisor.lock", .ExclusiveNonBlocking) {
-                supervise(root, dir, args.slice(2, args.len()))?
+                supervise(root, dir, args.slice(2, args.len()), verb == "__supervise-clean")?
             }?
             return 0
         }

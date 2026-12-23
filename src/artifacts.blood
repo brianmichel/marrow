@@ -14,6 +14,9 @@ priv struct Artifact {
 @derive(std.Json, Eq)
 priv struct Workspace {
     pub version: u8 = 1,
+    // Keep v1 request fingerprints and canonical backups byte-for-byte stable.
+    @std.Json(omit_empty)
+    pub environment: str = "",
     pub inputs: Vec<Artifact> = [],
     pub outputs: Vec<str> = [],
 }
@@ -69,7 +72,10 @@ priv fn valid_artifact(file: Artifact) -> bool {
 }
 
 priv fn valid_workspace(work: Workspace) -> bool {
-    if work.version != 1 || work.inputs.len() > 16 || work.outputs.len() > 16 { return false }
+    if work.version == 1 {
+        if !work.environment.is_empty() { return false }
+    } else if work.version != 2 || work.environment != "clean" { return false }
+    if work.inputs.len() > 16 || work.outputs.len() > 16 { return false }
     let names: Vec<str> = []
     for file in work.inputs {
         if !valid_artifact(file) || names.contains(file.name) { return false }

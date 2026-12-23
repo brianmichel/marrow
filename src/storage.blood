@@ -78,8 +78,17 @@ priv fn workspace_charge(path: str) -> Option<u64> needs { std.sys.Fs } fails { 
 @derive(std.Json)
 priv struct StoredWorkspace {
     pub version: u8,
+    pub environment: str = "",
     pub inputs: Vec<Artifact>,
     pub outputs: Vec<str>,
+}
+
+priv fn stored_workspace(manifest: str) -> Workspace needs { std.sys.Fs } fails { std.sys.IoError } {
+    let saved = read_json<StoredWorkspace>(manifest)?
+    let work = Workspace { version: saved.version, environment: move saved.environment,
+        inputs: move saved.inputs, outputs: move saved.outputs }
+    if !valid_workspace(work) { fail std.sys.io(.Invalid, manifest) }
+    work
 }
 
 priv fn active_workspace_floor(dir: str, managed: bool) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -88,10 +97,7 @@ priv fn active_workspace_floor(dir: str, managed: bool) -> u64 needs { std.sys.F
         if std.sys.Fs.exists(manifest)? || std.sys.Fs.exists("$dir/dispatch.json")? { fail std.sys.io(.Invalid, dir) }
         return 0
     }
-    let saved = read_json<StoredWorkspace>(manifest)?
-    let work = Workspace { version: saved.version, inputs: move saved.inputs, outputs: move saved.outputs }
-    if !valid_workspace(work) { fail std.sys.io(.Invalid, manifest) }
-    workspace_floor(work)
+    workspace_floor(stored_workspace(manifest)?)
 }
 
 // Caller holds admission.lock. Supervisors can finish during the scan; read the

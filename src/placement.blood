@@ -22,7 +22,7 @@ priv fn receipt(root: str, id: str) -> Receipt needs { std.sys.Fs } fails { std.
 
 priv fn valid_receipt(entry: Receipt, id: str) -> bool {
     let valid = match (entry.version) {
-        1 => entry.dispatch.is_empty(),
+        1 => entry.dispatch.is_empty() && entry.plan.workspace.version == 1,
         2 => lowercase_hex(entry.dispatch, 48),
         _ => false,
     }
@@ -108,6 +108,7 @@ priv fn parse_placement(cache: Option<str>, args: Vec<str>) -> PlacementRequest 
     let key = ""
     let request = FleetRequest { version: 3, op: "probe" }
     let policy = "locality"
+    let env_set = false
     let name: Option<str> = .None
     let i: u64 = 1
     while i < args.len() && args[i] != "--" {
@@ -118,6 +119,14 @@ priv fn parse_placement(cache: Option<str>, args: Vec<str>) -> PlacementRequest 
                 if args[0] != "schedule" || !key.is_empty() { fail std.sys.io(.Invalid, "schedule accepts one --key") }
                 if !portable(value) { fail std.sys.io(.Invalid, "expected a portable submission key") }
                 key = value.clone()
+            },
+            "--env" => {
+                if env_set || (value != "clean" && value != "inherit") { fail std.sys.io(.Invalid, "expected one --env clean|inherit") }
+                env_set = true
+                if value == "clean" {
+                    request.workspace.version = 2
+                    request.workspace.environment = "clean"
+                }
             },
             "--require" => {
                 for need in value.split(",") {

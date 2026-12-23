@@ -109,6 +109,18 @@ priv fn observed_cpus(cpus: u64) -> u64 needs { std.sys.Fs } {
     if std.os.target() == .Linux { linux_cpus(cpus) ?? 1 } else { cpus }
 }
 
+priv const CLEAN_PATH: str = "/usr/bin:/bin"
+
+// POSIX spawn can search the parent's PATH even with a replacement environment.
+priv fn managed_executable(program: str, clean: bool) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    if program.contains("/") && !program.starts_with("/") { return .None }
+    if !clean || program.starts_with("/") { return std.sys.which(program, .AllowScripts) }
+    for dir in CLEAN_PATH.split(":") {
+        if std.sys.which("$dir/$program", .AllowScripts) is .Some(path) { return .Some(path.clone()) }
+    }
+    .None
+}
+
 priv fn inspect_node(root: str, identity: str, req: FleetRequest, cpus: u64) -> Offer
     needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError } {
     let info = host_info()
@@ -120,8 +132,9 @@ priv fn inspect_node(root: str, identity: str, req: FleetRequest, cpus: u64) -> 
             if portable(tool) && !tools.contains(tool) { tools.push(move tool) }
         }
     }
+    let clean = req.workspace.environment == "clean"
     for tool in tools {
-        if std.sys.which(tool, .AllowScripts) is .Some(_) { capabilities.push("tool:$tool") }
+        if managed_executable(tool, clean) is .Some(_) { capabilities.push("tool:$tool") }
     }
     if std.sys.Fs.exists("/dev/nvidia0") ?? false { capabilities.push("gpu:nvidia") }
     let usage = inventory_usage(root, cpus)?
@@ -132,8 +145,7 @@ priv fn inspect_node(root: str, identity: str, req: FleetRequest, cpus: u64) -> 
     let executable = true
     if !req.args.is_empty() {
         let program = req.args[0]
-        executable = staged(program, req.workspace) ||
-            ((!program.contains("/") || program.starts_with("/")) && std.sys.which(program, .AllowScripts) is .Some(_))
+        executable = staged(program, req.workspace) || managed_executable(program, clean) is .Some(_)
     }
     let ceiling = worker_ceiling(root)?
     let observed = observed_cpus(cpus)
@@ -179,6 +191,8 @@ priv fn valid_request(req: FleetRequest) -> bool {
         _ => false,
     }
     if !supported || !valid_workspace(req.workspace) { return false }
+    if req.workspace.version == 2 && !((req.op == "probe" && req.version == 5) ||
+        (req.op == "start" && req.version == 3) || (req.op == "diagnose" && tagged)) { return false }
     if req.op == "probe" && req.args.len() > 1 { return false }
     if enrollment_probe(req) {
         if !req.identity.is_empty() { return false }

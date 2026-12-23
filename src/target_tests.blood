@@ -80,6 +80,7 @@ test "forwarding accepts task arguments but never recursive control commands" {
     assert allowed_command(["run", "--", "echo", "$(literal)", "two words"])
     assert !allowed_command(["on", "ssh:other", "history"])
     assert !allowed_command(["__supervise", "1-2", "echo"])
+    assert !allowed_command(["__supervise-clean", "1-2", "echo"])
     assert !allowed_command(["ui"])
     assert !allowed_command(["run", "--", "a\x00b"])
     assert !valid_target("-oProxyCommand=bad")
@@ -106,6 +107,34 @@ test "fleet request versions and dispatch tags admit only their operation table"
                 if op == "fetch" { req.name = .Some("file") }
                 if op == "store" { req.file = .Some(Artifact { name: "file", size: 0, digest: fingerprint("") }) }
                 assert valid_request(req) == allowed.contains("$version:$op:$i")
+            }
+        }
+    }
+}
+
+test "valid_request accepts a clean workspace only with pinned placement and tagged attempt operations" {
+    let tag = "0123456789abcdef0123456789abcdef0123456789abcdef"
+    // Wire version : operation : node pin present : dispatch tag present.
+    let inherited: Vec<str> = ["1:probe:0:0", "3:probe:0:0", "1:start:1:0", "2:start:1:1", "4:diagnose:1:0"]
+    let both: Vec<str> = ["5:probe:1:0", "3:start:1:1", "4:diagnose:1:1"]
+    let pins = ["", tag]
+    for version in 0..7 {
+        for op in ["probe", "start", "diagnose"] {
+            for i in 0..pins.len() {
+                for j in 0..pins.len() {
+                    let req = FleetRequest { version: version.to_u8(), op: op.clone(), identity: pins[i].clone(), dispatch: pins[j].clone() }
+                    if op != "probe" { req.id = "1-2" }
+                    if op == "start" { req.args = ["sh"] }
+                    let key = "$version:$op:$i:$j"
+                    for manifest in 0..4 {
+                        for env in ["", "clean", "inherit", "unknown"] {
+                            req.workspace = Workspace { version: manifest.to_u8(), environment: env.clone() }
+                            let legacy = manifest == 1 && env.is_empty() && (inherited.contains(key) || both.contains(key))
+                            let clean = manifest == 2 && env == "clean" && both.contains(key)
+                            assert valid_request(req) == (legacy || clean)
+                        }
+                    }
+                }
             }
         }
     }

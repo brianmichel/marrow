@@ -11,7 +11,7 @@ protocol or runtime require rerunning relevant checks.
 | Placement and capacity | [Bounded scheduler](../src/scheduler_tests.blood), [worker ceilings and stale probes](#worker-admission), [nested CPU quotas and affinity](#linux-cpu-discovery), [64 one-slot rounds per platform](evidence/soak.md) | Resource pressure, changing limits during execution, longer runs and larger fleets |
 | Replicated control | [Authority boundary](adr/0002-fleet-authority.md), [fixed-quorum core and models](#replicated-control-models) | Verify configuration changes and broader message schedules; implement and test durable state, snapshot installation and target fencing before HA claims |
 | Execution and storage | [Verified transfer](specifications/fleet.md), [bounded logs and objects](#bounded-logs-and-objects), [attempt storage admission](#attempt-storage-admission), [dispatch faults](#dispatch-sync-cuts) | Isolation, native free-space checks, enforced workspace limits, retention that preserves live attempts and submission bindings, real volume exhaustion and recovery |
-| Identity and delegation | Pinned node and dispatch IDs, loopback access controls, [bounded lab transport](#control-exchanges) | Reviewed post-quantum authentication and transport, enrollment, revocation and least-authority agent grants; never substitute random tags for authentication |
+| Identity and delegation | Pinned node and dispatch IDs, loopback access controls, [bounded lab transport](#control-exchanges), [opt-in managed environment](#managed-environment) | Reviewed post-quantum authentication and transport, enrollment, revocation and least-authority agent grants; never substitute random tags for authentication |
 | Operations | Local CLI, [fleet health](#fleet-health), [diagnosis](#read-only-diagnosis) and [monitor checks](#saved-fleet-monitors) | Longer fleet monitoring under load, clean upgrade/rollback and recovery drills |
 | Release and performance | [Local release checks](#local-release-candidates), [bounded CLI and scheduling measurements](evidence/budgets.md), [local history scans](#local-history-scans), [three-platform fault drill](evidence/soak.md) | Native x86-64 evidence, independent reproducibility, authenticated provenance, sustained fault and load runs against [budgets](architecture.md) |
 
@@ -64,6 +64,7 @@ sh tests/supervision.sh ./marrow
 sh tests/ui.sh ./marrow
 python3 tests/submissions.py
 python3 tests/recovery.py
+python3 tests/environment.py
 python3 tests/transport.py  # concurrency check requires at least two available CPUs
 python3 tests/doctor.py
 python3 tests/health.py
@@ -79,6 +80,44 @@ access. Its output identifies the exact binaries tested. Use disposable state;
 never corrupt, stop or replace an operator's nodes to exercise a failure path.
 Do not report skipped gates as passing. Record the platform, workload, failure
 injection, expected result, observed result and remaining limits for each drill.
+
+## Managed environment
+
+2026-12-23, Blood 0.0.19. [Placement and compatibility](specifications/fleet.md#managed-environment),
+[launch assumptions](specifications/local.md#managed-environment). The minimum
+checks passed, including `python3 -u tests/fleet.py --build` (222.3 s). Both
+macOS 27.2.1 ARM64 and disposable Ubuntu 24.04 ARM64 passed 50 native tests.
+Linux x86-64 was **translated**.
+
+- The [request table](../src/target_tests.blood) checked 1,344 combinations
+  of seven wire versions, three operations, pin and tag presence, four
+  workspace versions and four policy strings. Only pinned v5 probes,
+  tagged v3 starts and tagged v4 diagnoses accepted clean v2 workspaces.
+- On both native platforms the [CLI drill](../tests/environment.py) supplied
+  only synthetic values and no PATH. Inherited discovery lacked `sh` and
+  `env`; clean discovery found both. `env` printed just `PATH=/usr/bin:/bin`.
+  A staged script and nested shell found no fixture credentials, HOME or
+  MARROW_HOME and produced a fetched result. Manual and v1 work still
+  inherited the fixture. No fixture credential in captured replies or files.
+  Changing policy conflicted live and offline. Wrong pins, tags, policies
+  and unavailable tools blocked starts. Four delayed supervisor fixtures
+  with missing, damaged or mismatched manifests recorded 127 without effects.
+- The [fleet drill](../tests/fleet.py) checked clean shell execution and
+  pinned diagnosis on translated x86-64. Separately on both Linux targets,
+  `/usr/local/bin/marrow` was eligible by name under inheritance and by
+  absolute path under clean. Clean discovery and two direct stale starts
+  refused its bare name and `tool:marrow` without reservation. In an isolated
+  ARM64 container, a shell compared its own detached supervisor's Linux
+  environment to just the worker root and fixed PATH.
+- On Mac, a separate `git archive` build of `e3efe7d` wrote a v1 workspace,
+  key and controller backup. The new reader verified the cut and replayed
+  the ID, including with explicit inheritance. The old worker rejected both
+  a clean probe and a clean start following a successful new-worker probe.
+
+**Opt-in only.** No protection against same-account access, ambient authority
+in the controller, transport or worker, program-created variables or sensitive
+output. No agent grants, sandbox, hostile workload or native x86-64 evidence.
+Production remains on hold.
 
 ## Local history scans
 

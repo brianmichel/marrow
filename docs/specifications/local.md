@@ -12,7 +12,7 @@ same binary. Only that supervisor may claim the attempt and launch the command.
 No queue, shell interpolation, network listener or continuously running daemon.
 `run` uses the submitting working directory and environment. `schedule` uses
 an attempt-private workspace on the selected node with that account's
-environment. The supervisor collects declared outputs before recording
+environment by default. The supervisor collects declared outputs before recording
 success. Collection failure changes exit zero to 125. See [fleet](fleet.md).
 
 The supervisor records Start before launching. It captures both output streams
@@ -28,6 +28,26 @@ it using the pure attempt machine. A CLI disconnect cannot change the attempt.
 A supervisor crash or power loss can leave an incomplete record; never
 automatically relaunch based on silence. Follow the [persistence barriers](persistence.md)
 before granting launch authority; there is no automatic crash recovery.
+
+## Managed environment
+
+For [clean workspaces](fleet.md#managed-environment), replace the detached
+supervisor's environment with `PATH=/usr/bin:/bin` and `MARROW_HOME` set to
+this worker's absolute state root. Use a distinct internal launch verb. The
+supervisor checks the persisted workspace policy against the launch mode
+and replaces the workload environment with **only** `PATH=/usr/bin:/bin`.
+Use Blood's process environment replacement, not shell commands, global
+environment edits or a denylist. A missing or inconsistent clean manifest,
+failed lookup or spawn error must not launch via inheritance. Retain the
+usual Start/Fail and launch error rules. Manual `run`, `demo`, direct `on`
+and inherited workspaces keep the previous behavior.
+
+This limits accidental environment inheritance at exec, **not** the account's
+authority. The controller, transport and accepting worker retain their own
+environments. Programs and shells may create variables, consult account files,
+access the network or disclose data in logs and artifacts. Children inherit
+what their parent passes on. No secret redaction, filesystem, descriptor or
+process isolation, authenticated delegation or untrusted workload support.
 
 ## Bounded capture
 

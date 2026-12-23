@@ -54,6 +54,29 @@ Use distinct flat names (letters, digits, `.`, `_`, `-`). `fetch` verifies
 content and refuses to overwrite an existing destination. A storage error can
 leave a partial destination; check the exit status and use a new path to retry.
 
+### Limit environment inheritance
+
+By default, managed tasks inherit the **worker account's environment**,
+which can include credentials. To start a task with **only** `PATH=/usr/bin:/bin`:
+
+```sh
+./marrow plan --env clean --require tool:sh -- sh -c 'uname -m'
+id=$(./marrow schedule --env clean --require tool:sh -- sh -c 'uname -m')
+./marrow attach "$id"
+```
+
+`--env clean` also limits bare program and `tool:` lookup to those directories.
+Absolute paths and declared `./PROGRAM` inputs still work. `--env inherit`
+is the default; `run` and direct `on` are unchanged. Changing the policy
+conflicts on an existing submission key. Upgrade workers first: an older
+worker rejects the clean workspace. Marrow never falls back to inheritance.
+
+This prevents accidental inheritance, **not** access to files, network or
+other processes as the same user. Programs can set their own variables.
+Keep secrets out of arguments, files and logs. See the [launch boundary](docs/specifications/local.md#managed-environment).
+
+### Add machines
+
 To grow the fleet, install a matching `marrow` on each [target](#run-on-a-target),
 then register it with `./marrow join arm container:marrow-lab` or
 `./marrow join builder ssh:my-host`. Try `--require linux,arm64,tool:git`.
@@ -371,6 +394,7 @@ python3 tests/console.py # local pseudo-terminal
 node tests/browser.mjs   # optional headless Chrome drill; set CHROME to the executable outside macOS
 python3 tests/submissions.py  # concurrent clients and lost responses
 python3 tests/recovery.py     # legacy controller upgrade and isolated replay
+python3 tests/environment.py  # synthetic credentials, child processes and keyed environment policy
 python3 tests/transport.py    # SSH policy, reply limits and concurrent probes; requires two CPUs
 python3 tests/doctor.py       # missing evidence, damaged files and bounded attach
 python3 tests/health.py       # disposable mixed fleet, pinned probes and partial failures

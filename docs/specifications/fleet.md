@@ -206,8 +206,9 @@ launch authority or change to cancellation, confirmation or keyed replay.
   slot admission. A terminal outcome releases only unused headroom.
 - Refuse accounting failures, including an unreadable tree, invalid UTF-8
   within it, malformed records or inconsistent active manifests. Active
-  managed manifests must include version 1 and both file lists. A racing
-  workspace change can fail a scan. Recompute from disk after interruption;
+  managed manifests must include a supported version, its environment policy
+  and both file lists (v1 omits the policy). A racing workspace change can
+  fail a scan. Recompute from disk after interruption;
   no separate reservation file to expire. `storage` reports JSON v1 in bytes:
   `budget_bytes`, `charged_bytes`, `reserved_bytes`, `remaining_bytes` (zero
   when over). Sums saturate rather than wrap. New offers embed that versioned
@@ -241,6 +242,34 @@ and winning member before dispatch. Plan must not transfer or launch. On lost
 receipt keep the controller-generated ID and pinned destination. Never try a
 second winner automatically. The target's exclusive directory creation fences
 duplicate launches for one ID, not repeated user submissions.
+
+## Managed environment
+
+`plan` and `schedule` accept one `--env clean|inherit`. Omitted or `inherit`
+keeps the worker account environment and **exact** workspace v1 encoding.
+`clean` requests a v2 workspace with `environment: "clean"`. This policy
+carries no variable names or values in the exchange or history.
+The manifest already participates in the ordered submission fingerprint,
+receipt, offline replay and diagnosis. Switching policies conflicts on the
+same key. Do not change the fingerprint for any v1 workspace.
+
+Only v5 pinned probes, v3 tagged starts and v4 tagged diagnoses may carry
+v2 workspaces. Require the version and policy to agree; reject unknown
+policies, v2 with no policy, or a nonempty policy on v1. An older worker
+rejects the unknown manifest version even if substituted between probe and
+start. No fallback to inheritance, unpinned requests or redispatch. A failed
+probe withholds the offer; a failed start can leave an unconfirmed binding.
+Use matching writers; this is not permission to downgrade a worker home.
+
+At probe and again under admission, evaluate **both** `tool:` capabilities
+and the program against the requested environment. For clean work, resolve
+bare names only in `/usr/bin:/bin` in order, using the same executable check
+as for absolute paths. Never search the worker's ambient PATH or workspace.
+Absolute executables and declared `./NAME` inputs remain explicit choices.
+At [launch](local.md#managed-environment) use an absolute path, not a spawn
+routine's implicit search. Availability is a point observation, not a pin
+on executable content or an interpreter check. Assume trusted system paths,
+programs, transport and worker account as well as intact private state.
 
 ## Lost responses and keyed submission
 
