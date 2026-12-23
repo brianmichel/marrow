@@ -96,6 +96,23 @@ offline` with a stopped Linux x86-64 container. The new bounded check covers
 one binding, five abstract states and 30 transitions. These checks assume
 intact state, not power failure or malicious filesystem changes.
 
+## Supervisor loss drill
+
+Run `sh tests/supervision.sh ./marrow` in a normal checkout with `ps`.
+The drill creates its own one-slot home. A child reports its parent PID;
+the test verifies the supervisor command and exact attempt ID before killing
+that supervisor. The child then writes `survived` to the attempt log. On macOS
+and Linux ARM64 the observed result was:
+
+```text
+Supervisor loss detected; surviving work not relaunched, cancelled or marked terminal.
+```
+
+The CLI showed `unsupervised`, retained the Start event and full slot, refused
+cancellation and returned 125 from attach with the child's output. HTTP smoke
+tests check the same nonterminal observation and a 409 response for cancel.
+This tests a lost process after claim, not a hung process or a failing disk.
+
 ## Keep a fleet open for exploration
 
 After `--build`, use fresh names and a new private home. These containers are

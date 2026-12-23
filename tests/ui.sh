@@ -54,4 +54,13 @@ code=0
 "$bin" attach "$id" >/dev/null || code=$?
 test "$code" = 130
 "$bin" status "$id" | grep -q cancelled
+# Simulate a claimed attempt after the supervisor lock has been released.
+lost="$MARROW_HOME/1-1"
+mkdir -p "$lost/claimed"
+touch "$lost/supervisor.lock" "$lost/output"
+printf '%s' '{"version":2,"program":"true","events":["Start"],"code":null}' > "$lost/attempt.json"
+test "$(auth "$base/attempts")" = 200
+grep -q '"state":"unsupervised"' "$MARROW_HOME/reply"
+test "$(post "$base/cancel/1-1")" = 409
+test ! -e "$lost/cancel"
 printf 'Marrow management UI smoke test passed.\n'

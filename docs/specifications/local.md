@@ -26,3 +26,20 @@ Replace the short ordered event list atomically on each change. Readers replay
 it using the pure attempt machine. A CLI disconnect cannot change the attempt.
 A supervisor crash or power loss can leave an incomplete record; never
 automatically relaunch based on silence. No fsync or crash recovery guarantee.
+
+## Supervisor loss
+
+Acquire an exclusive per-attempt advisory lock before creating `claimed` and
+hold it through the terminal write. For a nonterminal claimed attempt with a
+lock file, an observer that obtains a nonblocking shared lock must reread the
+record under that lock. A terminal record wins. If still nonterminal, report
+`unsupervised` as a live observation, not a new event or exit status. Do not
+infer loss from a busy lock, startup before claim, a legacy attempt without a
+lock file, or an I/O error. This requires reliable local filesystem locks.
+
+`attach` drains available output and returns 125 with an explicit diagnostic
+on loss. `logs` and `inspect` still read the original output and event record.
+Refuse cancellation of an attempt known to be unsupervised. The workload may
+outlive its supervisor: reserve its slot, never signal a stored PID and never
+launch a replacement. The protocol does not detect a hung holder or guarantee
+that a supervisor starting up will reach its claim.

@@ -7,13 +7,30 @@ priv struct AttemptRow {
     pub record: Record,
 }
 
+priv fn observe_attempt(dir: str, id: str) -> AttemptRow needs { std.sys.Fs } fails { std.sys.IoError } {
+    let record = load_record(dir)?
+    if record.code is .None && std.sys.Fs.exists("$dir/claimed")? && std.sys.Fs.exists("$dir/supervisor.lock")? {
+        // The supervisor may have published its final event since our first read.
+        let latest: Option<Record> = std.sys.Fs.with_lock("$dir/supervisor.lock", .SharedNonBlocking) {
+            Option.Some(load_record(dir)?)
+        } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => .None,
+            _ => ?,
+        }
+        if latest is .Some(current) {
+            let state = if current.code is .None { "unsupervised" } else { state_name(current) }
+            return AttemptRow { id: id.clone(), state, record: current.clone() }
+        }
+    }
+    AttemptRow { id: id.clone(), state: state_name(record), record: move record }
+}
+
 priv fn snapshot(root: str) -> Vec<AttemptRow> needs { std.sys.Fs } fails { std.sys.IoError } {
     let ids = attempt_ids(root)?
     ids.reverse()
     let rows: Vec<AttemptRow> = []
     for id in ids {
-        let record = load_record("$root/$id")?
-        rows.push(AttemptRow { id: id.clone(), state: state_name(record), record: move record })
+        rows.push(observe_attempt("$root/$id", id)?)
     }
     rows
 }
@@ -30,7 +47,9 @@ priv fn preview(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } 
 }
 
 priv fn request_cancel(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    if load_record(dir)?.code is .None { std.sys.Fs.write_atomic("$dir/cancel", "")? }
+    let row = observe_attempt(dir, "")?
+    if row.state == "unsupervised" { fail std.sys.io(.Denied, "supervisor lost; work may still be running") }
+    if row.record.code is .None { std.sys.Fs.write_atomic("$dir/cancel", "")? }
 }
 
 priv fn demo(root: str) -> str

@@ -142,8 +142,12 @@ vector in the submitting directory with your environment and no stdin. This is
 root defaults to `~/.marrow`; override it with an absolute `MARROW_HOME`.
 Records store the executable, optional task name (up to 80 bytes), lifecycle
 and timing, not arguments or environment. Don't put secrets in task names.
-Logs can still contain sensitive data and are not rotated. If a supervisor crashes, the last
-record may be stale and `attach` may wait indefinitely; use Ctrl-C to detach.
+Logs can still contain sensitive data and are not rotated. If a supervisor dies
+after claiming a new attempt, `status` and both monitors show **unsupervised**.
+`attach` drains available output, warns and exits 125. The workload may still
+be running. Check the node before retrying; Marrow keeps its slot reserved and
+refuses cancellation without a supervisor. Legacy records, hangs and crashes
+before claim can still leave `attach` waiting; Ctrl-C detaches.
 
 ## Run on a target
 
@@ -187,6 +191,7 @@ mise exec -- blood test
 mise exec -- blood check
 mise exec -- blood lint src/*.blood
 sh tests/smoke.sh ./marrow
+sh tests/supervision.sh ./marrow  # kills only its own throwaway supervisor
 sh tests/ui.sh ./marrow  # requires curl
 python3 tests/submissions.py  # concurrent clients and lost responses
 # Optional, on a running disposable target:

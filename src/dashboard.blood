@@ -63,6 +63,7 @@ priv layer Dashboard(move root: str, move host: str, move token: str, move info:
         }
         if req.route_id == 5 { return http.Response.json(200, info).with_header("Cache-Control", "no-store") }
         let reply = api(req, root) catch {
+            std.sys.IoError { kind: .Denied, .. } => http.Response.text(409, "Attempt cannot be controlled"),
             std.sys.IoError { kind: .NotFound, .. } => http.Response.text(404, "Attempt not found"),
             std.sys.IoError { kind, .. } => http.Response.text(500, kind.message()),
         }

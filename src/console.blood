@@ -19,7 +19,7 @@ priv fn cells(text: str, width: u64) -> str {
 priv fn color(state: str) -> str {
     if state == "running" { return "\x1b[96m" }
     if state == "succeeded" { return "\x1b[92m" }
-    if state == "failed" { return "\x1b[91m" }
+    if state == "failed" || state == "unsupervised" { return "\x1b[91m" }
     "\x1b[93m"
 }
 
@@ -55,7 +55,9 @@ priv fn draw_console(root: str, rows: Vec<AttemptRow>, at: u64, confirm: bool, s
         }
     }
     frame.push("\x1b[J\x1b[$h;1H")
-    if confirm {
+    if !rows.is_empty() && rows[at].state == "unsupervised" {
+        frame.push("\x1b[91m  Supervisor lost · work may still be running    q  quit\x1b[0m")
+    } else if confirm {
         frame.push("\x1b[1;91m  Cancel ${rows[at].id}?  y yes   n no\x1b[0m")
     } else {
         frame.push("\x1b[2m  ↑↓ / jk  select    d  demo    c  cancel    q  quit\x1b[0m")
@@ -87,6 +89,7 @@ priv fn console(root: str)
             confirm = false
             selected = if rows.is_empty() { "" } else { rows[at].id.clone() }
         }
+        if !rows.is_empty() && rows[at].state == "unsupervised" { confirm = false }
         std.sys.Stdio.write_out(draw_console(root, rows, at, confirm, std.sys.Tty.winsize(tty)?)?)?
         if std.sys.Poll.wait(mut poller, mut events, .Some(800000000))? == 0 { continue }
         let input = std.bytes.Bytes.new()
@@ -99,7 +102,7 @@ priv fn console(root: str)
         } else if key == "d" {
             selected = demo(root)?
         } else if !rows.is_empty() {
-            if key == "c" && rows[at].record.code is .None { confirm = true }
+            if key == "c" && rows[at].state != "unsupervised" && rows[at].record.code is .None { confirm = true }
             if (key == "j" || key == "\x1b[B") && at + 1 < rows.len() { selected = rows[at + 1].id.clone() }
             if (key == "k" || key == "\x1b[A") && at > 0 { selected = rows[at - 1].id.clone() }
         }

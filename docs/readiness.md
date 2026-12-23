@@ -7,7 +7,7 @@ protocol or runtime require rerunning relevant checks.
 
 | Gate | Evidence so far | Still required |
 | --- | --- | --- |
-| Dispatch and recovery | [Fleet run](evidence/fleet.md), [submission faults](../tests/submissions.py), [handoff model](../src/target_tests.blood) | Supervisor loss, power-loss ordering, verified backup and restore, safe operator reconciliation |
+| Dispatch and recovery | [Fleet run](evidence/fleet.md), [submission faults](../tests/submissions.py), [handoff model](../src/target_tests.blood), [supervisor loss after claim](../tests/supervision.sh) | Startup loss, hung supervisors, power-loss ordering, verified backup and restore, safe operator reconciliation |
 | Placement and capacity | [Bounded scheduler](../src/scheduler_tests.blood), two-controller race | Stable node-owned capacity, stale observations, resource pressure and scale tests |
 | Replicated control | [Authority boundary](adr/0002-fleet-authority.md) | Model partitions, terms, quorum changes and restart; implement and test replicated state, snapshots and fencing before HA claims |
 | Execution and storage | [Verified transfer](specifications/fleet.md) | Isolation, bounded output and disk usage, retention that preserves live attempts and submission bindings, disk-full tests |
@@ -25,6 +25,7 @@ mise exec -- blood lint src/*.blood
 mise exec -- blood test --engine native
 mise exec -- blood build -o ./marrow
 sh tests/smoke.sh ./marrow
+sh tests/supervision.sh ./marrow
 sh tests/ui.sh ./marrow
 python3 tests/submissions.py
 python3 -u tests/fleet.py --build
