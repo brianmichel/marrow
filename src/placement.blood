@@ -16,22 +16,27 @@ priv fn receipt(root: str, id: str) -> Receipt needs { std.sys.Fs } fails { std.
     if !valid_id(id) { fail std.sys.io(.Invalid, "invalid placement ID") }
     let path = "$root/placements/$id.json"
     let entry = read_json<Receipt>(path)?
+    if !valid_receipt(entry, id) { fail std.sys.io(.Invalid, path) }
+    entry
+}
+
+priv fn valid_receipt(entry: Receipt, id: str) -> bool {
     let valid = match (entry.version) {
         1 => entry.dispatch.is_empty(),
         2 => lowercase_hex(entry.dispatch, 48),
         _ => false,
     }
-    let .Some(node) = entry.plan.selected else { fail std.sys.io(.Invalid, path) }
+    let .Some(node) = entry.plan.selected else { return false }
     if !valid || entry.id != id || entry.plan.version != 1 || !lowercase_hex(node.identity, 48) ||
         !portable(node.alias) || node.alias.starts_with("-") || node.limit > MAX_SLOTS || !valid_workspace(entry.plan.workspace) {
-        fail std.sys.io(.Invalid, path)
+        return false
     }
     // An empty identity must never downgrade a pinned operation to direct access.
     for candidate in entry.plan.candidates {
         if candidate.member == node && candidate.reason == "eligible" && candidate.offer is .Some(offer) &&
-            evaluate(node, offer, entry.plan.requirements, entry.plan.workspace).reason == "eligible" { return entry }
+            evaluate(node, offer, entry.plan.requirements, entry.plan.workspace).reason == "eligible" { return true }
     }
-    fail std.sys.io(.Invalid, path)
+    false
 }
 
 priv fn placement_ids(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -90,9 +95,17 @@ priv fn distribute(root: str, plan: Plan, member: Member) -> u64
     sent
 }
 
-priv fn place(root: str, args: Vec<str>)
-    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
-    let key_path = ""
+priv struct PlacementRequest {
+    priv key: str,
+    priv intent: str,
+    priv request: FleetRequest,
+    priv policy: str,
+    priv name: Option<str>,
+    priv command: Vec<str>,
+}
+
+priv fn parse_placement(cache: Option<str>, args: Vec<str>) -> PlacementRequest needs { std.sys.Fs } fails { std.sys.IoError } {
+    let key = ""
     let request = FleetRequest { version: 3, op: "probe" }
     let policy = "locality"
     let name: Option<str> = .None
@@ -102,8 +115,9 @@ priv fn place(root: str, args: Vec<str>)
         let value = args[i + 1]
         match (args[i]) {
             "--key" => {
-                if args[0] != "schedule" || !key_path.is_empty() { fail std.sys.io(.Invalid, "schedule accepts one --key") }
-                key_path = binding_path(root, value)?
+                if args[0] != "schedule" || !key.is_empty() { fail std.sys.io(.Invalid, "schedule accepts one --key") }
+                if !portable(value) { fail std.sys.io(.Invalid, "expected a portable submission key") }
+                key = value.clone()
             },
             "--require" => {
                 for need in value.split(",") {
@@ -119,7 +133,7 @@ priv fn place(root: str, args: Vec<str>)
                 if value != "locality" && value != "spread" { fail std.sys.io(.Invalid, "expected locality or spread") }
                 policy = value.clone()
             },
-            "--input" => { request.workspace.inputs.push(capture(root, value)?) },
+            "--input" => { request.workspace.inputs.push(capture(cache, value)?) },
             "--output" => { request.workspace.outputs.push(value.clone()) },
             _ => fail std.sys.io(.Invalid, "unknown option ${args[i]}"),
         }
@@ -130,7 +144,20 @@ priv fn place(root: str, args: Vec<str>)
     if !valid_workspace(request.workspace) { fail std.sys.io(.Invalid, "duplicate or invalid workspace names or too many files") }
     let command = args.slice(i + 1, args.len())
     if std.json.encode(command).len() > MAX_REQUEST { fail std.sys.io(.Invalid, "command too large") }
-    let intent = if key_path.is_empty() { "" } else { request_digest(request, policy, name, command) }
+    let intent = if key.is_empty() { "" } else { request_digest(request, policy, name, command) }
+    PlacementRequest { key: move key, intent: move intent, request: move request, policy: move policy,
+        name: move name, command: move command }
+}
+
+priv fn place(root: str, args: Vec<str>)
+    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let parsed = parse_placement(.Some(root.clone()), args)?
+    let key_path = if parsed.key.is_empty() { "" } else { binding_path(root, parsed.key)? }
+    let intent = move parsed.intent
+    let request = move parsed.request
+    let command = move parsed.command
+    let policy = move parsed.policy
+    let name = move parsed.name
     if !key_path.is_empty() && std.sys.Fs.exists(key_path)? {
         let original = original_id(binding(root, key_path)?, intent)?
         std.sys.Stdio.write_out("$original\n")?

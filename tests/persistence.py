@@ -92,6 +92,19 @@ def check(binary, tmp, trace):
             assert (home / 'effects').read_text() == 'ran\n'
     print('CONTROLLER nine sync cuts, unsupported directory sync and two SIGKILL cuts; no redispatch')
 
+    home = tmp / 'controller-7-SIGKILL'
+    task = cli(home, 'lookup', 'one')
+    for n in (1, 2):
+        filename = f'cut-{n}'
+        fail_at(home, [filename, r'\.'], n, 'backup', tmp / filename, error='EIO')
+        cli(home, 'backup', tmp / filename, ok=False)
+    archive = tmp / 'clean-cut'
+    cli(home, 'backup', archive)
+    assert '1 unconfirmed' in cli(home, 'restore', archive)
+    assert cli(home, 'restore', archive, *schedule) == task
+    assert not list(home.glob('*/attempt.json')) and not (home / 'effects').exists()
+    print('BACKUP file and directory EIO surfaced; isolated replay of pre-send binding did not launch')
+
     probe = dict(version=1, op='probe')
     home = tmp / 'identity'
     fail_at(home, [r'\.', r'@/\.node-id-v1\.blood-tmp-.*', '@'], 3, '__fleet', request=probe)

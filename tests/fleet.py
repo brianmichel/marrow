@@ -31,6 +31,7 @@ def build(suffix):
     blood('test', '--engine', 'native')
     blood('build', '-o', './marrow')
     print(run('python3', ROOT / 'tests/submissions.py').decode().strip())
+    print(run('python3', ROOT / 'tests/recovery.py', BIN).decode().strip())
     print(run('python3', ROOT / 'tests/transport.py', BIN).decode().strip())
     print(run('python3', ROOT / 'tests/admission.py', BIN).decode().strip())
     print(run('python3', ROOT / 'tests/doctor.py', BIN).decode().strip())
@@ -66,6 +67,7 @@ def build(suffix):
         print(execute('python3', 'tests/transport.py', './marrow-arm64').decode().strip())
         print(execute('python3', 'tests/admission.py', './marrow-arm64').decode().strip())
         print(execute('python3', 'tests/doctor.py', './marrow-arm64').decode().strip())
+        print(execute('python3', 'tests/recovery.py', './marrow-arm64').decode().strip())
         print(execute('python3', 'tests/storage.py', './marrow-arm64').decode().strip())
         print(execute('python3', 'tests/persistence.py', './marrow-arm64', '--trace').decode().strip())
         print(execute('sh', 'tests/loopback.sh', name).decode().strip())
@@ -250,7 +252,12 @@ def fleet(tmp, arm, x86):
     assert observation(cold)['state'] == 'offline'
     assert schedule(*cold_args) == cold
     assert cli('lookup', 'transform-1').decode().strip() == cold
-    print('KEY original ID returned while destination offline')
+    archive, isolated = tmp / 'cut', tmp / 'absent'
+    cli('backup', archive)
+    assert cli('restore', archive, 'schedule', *cold_args, where=isolated).decode().strip() == cold
+    assert json.loads(cli('restore', archive, 'explain', cold, where=isolated)) == receipt
+    assert not isolated.exists()
+    print('KEY original ID returned live and from isolated restore while destination offline')
     assert plan('--require', 'linux', *inputs)['selected']['alias'] == 'arm'
     run('container', 'start', x86)
     restarted = nodes()['x86']
@@ -264,7 +271,9 @@ def fleet(tmp, arm, x86):
     assert observation(cold)['issues'] == ['identity_mismatch']
     cli('inspect', cold, ok=False)
     assert plan('--require', 'linux,x86_64', '--', 'uname', ok=False)['selected'] is None
-    print('FAILURE stopped node excluded; restart recovered; replacement fenced; original decision unchanged')
+    # Even a matching controller cut is not evidence of a live worker's identity.
+    cli('verify-backup', archive)
+    print('FAILURE stopped node excluded; restart recovered; replacement fenced; controller cut unchanged')
     local = schedule('--require', 'macos', '--input', source, '--', 'wc', '-c', 'payload.bin')
     assert b'1048576' in wait(local)
     assert decision(local)['plan']['selected']['alias'] == 'mac'

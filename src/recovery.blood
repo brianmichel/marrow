@@ -1,0 +1,201 @@
+namespace marrow
+
+@derive(std.Json)
+priv struct SavedSubmission {
+    pub digest: str,
+    pub binding: Binding,
+}
+
+@derive(std.Json)
+priv struct ControllerImage {
+    pub version: u8,
+    pub roster: Roster,
+    pub placements: Vec<Receipt>,
+    pub submissions: Vec<SavedSubmission>,
+}
+
+priv fn valid_grants(members: Vec<Member>) -> bool {
+    if members.len() > 256 { return false }
+    for i in 0..members.len() {
+        let m = members[i]
+        if !portable(m.alias) || m.alias.starts_with("-") || !lowercase_hex(m.identity, 48) || m.limit > MAX_SLOTS { return false }
+        if m.target != "local" {
+            let parts = m.target.split(":")
+            if parts.len() != 2 || (parts[0] != "container" && parts[0] != "ssh") || !valid_target(parts[1]) { return false }
+        }
+        for j in 0..i {
+            let other = members[j]
+            if m.alias == other.alias || m.identity == other.identity || m.target == other.target { return false }
+        }
+    }
+    true
+}
+
+priv fn valid_decision(entry: Receipt) -> bool {
+    let plan = entry.plan
+    if !valid_id(entry.id) || !valid_receipt(entry, entry.id) || entry.program.is_empty() ||
+        (plan.policy != "spread" && plan.policy != "locality") || plan.requirements.len() > 32 || plan.candidates.len() > 256 { return false }
+    if entry.name is .Some(label) && !valid_label(label) { return false }
+    for need in plan.requirements { if !valid_label(need) { return false } }
+    let members: Vec<Member> = []
+    for row in plan.candidates {
+        if plan.selected == .Some(row.member.clone()) && row.missing_bytes != entry.transferred { return false }
+        members.push(row.member.clone())
+        if row.offer is .Some(offer) {
+            if !valid_offer(offer, plan.workspace) || row != evaluate(row.member, offer, plan.requirements, plan.workspace) { return false }
+        } else if row != (Candidate { member: row.member.clone(), reason: "unavailable" }) { return false }
+    }
+    valid_grants(members) && choose(plan.candidates, plan.policy) == plan.selected
+}
+
+// Strict order excludes duplicates. Only a tagged dispatch could have published a key.
+priv fn validate_image(image: ControllerImage) fails { std.sys.IoError } {
+    if image.version != 1 || image.roster.version != 1 || !valid_grants(image.roster.members) ||
+        image.placements.len() > 1024 || image.submissions.len() > 1024 {
+        fail std.sys.io(.Invalid, "controller image version, roster or size")
+    }
+    let previous = ""
+    let tagged: Vec<str> = []
+    for entry in image.placements {
+        if entry.id <= previous || !valid_decision(entry) { fail std.sys.io(.Invalid, "invalid or duplicate placement") }
+        if entry.version == 2 { tagged.push(entry.id.clone()) }
+        previous = entry.id.clone()
+    }
+    previous = ""
+    let bound: Vec<str> = []
+    for item in image.submissions {
+        let saved = item.binding
+        if !lowercase_hex(item.digest, 64) || item.digest <= previous || !valid_binding(saved) ||
+            !tagged.contains(saved.id) || bound.contains(saved.id) { fail std.sys.io(.Invalid, "invalid or dangling submission") }
+        bound.push(saved.id.clone())
+        previous = item.digest.clone()
+    }
+}
+
+priv fn restored_binding(image: ControllerImage, key: str) -> Binding fails { std.sys.IoError } {
+    if !portable(key) { fail std.sys.io(.Invalid, "expected a portable submission key") }
+    let digest = fingerprint(key)
+    for item in image.submissions { if item.digest == digest { return item.binding.clone() } }
+    fail std.sys.io(.NotFound, "submission not in backup; do not infer nonexecution")
+}
+
+priv fn replay_submission(image: ControllerImage, key: str, intent: str) -> str fails { std.sys.IoError } {
+    original_id(restored_binding(image, key)?, intent)?
+}
+
+@derive(std.Json, Copy)
+priv struct StoredVersion { pub version: u8 }
+
+priv fn source_record<T: std.Json>(path: str, mut left: u64) -> T needs { std.sys.Fs } fails { std.sys.IoError } {
+    let info = std.sys.Fs.stat(path)?
+    if info.kind != .File || info.len > left { fail std.sys.io(.Invalid, "invalid or oversized backup source: $path") }
+    left -= info.len
+    let text = std.text.from_utf8(bounded_file(path)?) catch { std.Malformed { .. } => fail std.sys.io(.Invalid, path), _ => ? }
+    // Older readers default some absent versions. Do not certify an unversioned record.
+    let header = std.json.decode<StoredVersion>(text) catch { _ => fail std.sys.io(.Invalid, path) }
+    if header.version == 0 { fail std.sys.io(.Invalid, path) }
+    std.json.decode<T>(text) catch { _ => fail std.sys.io(.Invalid, path) }
+}
+
+priv fn record_names(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(dir)? { return [] }
+    if std.sys.Fs.stat(dir)?.kind != .Dir { fail std.sys.io(.Invalid, dir) }
+    let listing = std.sys.Fs.list_lossless(dir)?
+    if !listing.invalid.is_empty() || listing.entries.len() > 1024 { fail std.sys.io(.Invalid, dir) }
+    let names: Vec<str> = []
+    for item in listing.entries {
+        let pieces = item.name.split(".")
+        if pieces.len() != 2 || pieces[1] != "json" || item.kind != .File { fail std.sys.io(.Invalid, "unexpected entry in $dir") }
+        names.push(pieces[0].clone())
+    }
+    names.sort()
+    names
+}
+
+priv fn controller_image(root: str) -> ControllerImage needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open("$root/fleet.lock", .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close(move fd)?
+    if std.sys.Fs.stat_fd(fd)?.kind != .File { fail std.sys.io(.Invalid, "fleet.lock") }
+    std.sys.Fs.lock(fd, .Shared)?
+    let left = MAX_BLOB
+    let image = ControllerImage { version: 1, roster: source_record<Roster>("$root/fleet.json", mut left)?, placements: [], submissions: [] }
+    let local = if std.sys.Fs.exists("$root/node-id-v1")? { read_identity(root)? } else { "" }
+    for member in image.roster.members {
+        if (member.target == "local") != (member.identity == local) { fail std.sys.io(.Denied, "local identity mismatch or clone") }
+    }
+    for id in record_names("$root/placements")? {
+        let entry = source_record<Receipt>("$root/placements/$id.json", mut left)?
+        if entry.id != id { fail std.sys.io(.Invalid, "placement filename mismatch") }
+        if entry.plan.selected is .Some(node) && node.target == "local" && node.identity != local {
+            fail std.sys.io(.Denied, "historical local identity mismatch")
+        }
+        image.placements.push(move entry)
+    }
+    for digest in record_names("$root/submissions")? {
+        let saved = source_record<Binding>("$root/submissions/$digest.json", mut left)?
+        image.submissions.push(SavedSubmission { digest: digest.clone(), binding: move saved })
+    }
+    validate_image(image)?
+    image
+}
+
+priv fn read_image(path: str) -> ControllerImage needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = bounded_file(path)?
+    if data.len() <= 65 || data[64] != 10 { fail std.sys.io(.Invalid, "backup header") }
+    let digest = std.text.from_utf8_slice(data[0..64]) catch { _ => fail std.sys.io(.Invalid, "backup header") }
+    if digest != fingerprint(data[65..data.len()]) {
+        fail std.sys.io(.Invalid, "backup checksum")
+    }
+    let text = std.text.from_utf8_slice(data[65..data.len()]) catch { _ => fail std.sys.io(.Invalid, "backup encoding") }
+    let image = std.json.decode<ControllerImage>(text) catch { _ => fail std.sys.io(.Invalid, "backup format") }
+    if std.json.encode(image) != text { fail std.sys.io(.Invalid, "noncanonical backup") }
+    validate_image(image)?
+    image
+}
+
+// Compare file identities, not spelling: the destination may use symlinks or case aliases.
+priv fn backup_parent(root: str, path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let raw = std.path.parent(path) catch { _ => fail std.sys.io(.Invalid, path) }
+    let parent = std.sys.Fs.resolve(if raw.is_empty() { "." } else { raw.clone() })?
+    let .Some(home) = std.sys.Fs.stat(root)?.file_id() else { fail std.sys.io(.Invalid, root) }
+    let dir = parent.clone()
+    loop {
+        let .Some(id) = std.sys.Fs.stat(dir)?.file_id() else { fail std.sys.io(.Invalid, dir) }
+        if id == home { fail std.sys.io(.Denied, "choose a backup outside MARROW_HOME") }
+        if dir == "/" { break }
+        dir = std.path.parent(dir) catch { _ => fail std.sys.io(.Invalid, path) }
+    }
+    parent
+}
+
+priv fn backup(root: str, path: str, create: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = std.json.encode(controller_image(root)?)
+    if text.len() > MAX_BLOB - 65 { fail std.sys.io(.Invalid, "backup exceeds 8 MiB") }
+    if create {
+        let dir = backup_parent(root, path)?
+        write_new(path, "${fingerprint(text)}\n$text", false)?
+        sync_path(dir)?
+    }
+    if std.json.encode(read_image(path)?) != text { fail std.sys.io(.Invalid, "backup differs from controller") }
+}
+
+priv fn restore(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() < 2 { fail std.sys.io(.Invalid, "restore FILE [lookup KEY | explain ID | schedule --key KEY ...]") }
+    let image = read_image(args[1])?
+    if args.len() == 2 {
+        let unconfirmed: u64 = 0
+        for entry in image.placements { if !entry.acknowledged { unconfirmed += 1 } }
+        std.sys.Stdio.write_out("Offline controller v1: ${image.roster.members.len()} members, ${image.placements.len()} placements, $unconfirmed unconfirmed, ${image.submissions.len()} bindings\n")?
+    } else if args.len() == 4 && args[2] == "lookup" {
+        std.sys.Stdio.write_out("${restored_binding(image, args[3])?.id}\n")?
+    } else if args.len() == 4 && args[2] == "explain" {
+        for entry in image.placements {
+            if entry.id == args[3] { std.sys.Stdio.write_out("${std.json.encode(entry)}\n")?; return }
+        }
+        fail std.sys.io(.NotFound, "placement not in backup")
+    } else if args[2] == "schedule" {
+        let parsed = parse_placement(.None, args.slice(2, args.len()))?
+        let id = replay_submission(image, parsed.key, parsed.intent)?
+        std.sys.Stdio.write_out("$id\n")?
+    } else { fail std.sys.io(.Invalid, "offline restore supports only lookup, explain and keyed replay") }
+}

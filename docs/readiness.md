@@ -7,7 +7,7 @@ protocol or runtime require rerunning relevant checks.
 
 | Gate | Evidence so far | Still required |
 | --- | --- | --- |
-| Dispatch and recovery | [Fleet run](evidence/fleet.md), [submission faults](../tests/submissions.py), [handoff model](../src/target_tests.blood), [startup and supervisor loss](#read-only-diagnosis), [dispatch sync cuts](#dispatch-sync-cuts) | Recovery after startup loss, hung supervisors, power-loss ordering, verified backup and restore, safe operator reconciliation |
+| Dispatch and recovery | [Fleet run](evidence/fleet.md), [submission faults](../tests/submissions.py), [handoff model](../src/target_tests.blood), [startup and supervisor loss](#read-only-diagnosis), [dispatch sync cuts](#dispatch-sync-cuts), [offline controller restore](#offline-controller-restore) | Recovery after startup loss, hung supervisors, power-loss ordering, complete worker backup and fenced recovery, safe operator reconciliation |
 | Placement and capacity | [Bounded scheduler](../src/scheduler_tests.blood), [worker ceilings and stale probes](#worker-admission) | Resource pressure, changing CPU quotas, sustained contention and scale tests |
 | Replicated control | [Authority boundary](adr/0002-fleet-authority.md), [fixed-quorum core and models](#replicated-control-models) | Verify configuration changes and broader message schedules; implement and test durable state, snapshot installation and target fencing before HA claims |
 | Execution and storage | [Verified transfer](specifications/fleet.md), [bounded logs and objects](#bounded-logs-and-objects), [dispatch faults](#dispatch-sync-cuts) | Isolation, aggregate history and workspace limits, retention that preserves live attempts and submission bindings, sustained volume exhaustion and recovery |
@@ -28,6 +28,7 @@ sh tests/smoke.sh ./marrow
 sh tests/supervision.sh ./marrow
 sh tests/ui.sh ./marrow
 python3 tests/submissions.py
+python3 tests/recovery.py
 python3 tests/transport.py  # concurrency check requires at least two available CPUs
 python3 tests/doctor.py
 python3 tests/admission.py  # requires at least two available CPUs
@@ -42,6 +43,49 @@ access. Its output identifies the exact binaries tested. Use disposable state;
 never corrupt, stop or replace an operator's nodes to exercise a failure path.
 Do not report skipped gates as passing. Record the platform, workload, failure
 injection, expected result, observed result and remaining limits for each drill.
+
+## Offline controller restore
+
+2026-12-23, Blood 0.0.19: [v1 protocol and assumptions](specifications/recovery.md).
+`python3 -u tests/fleet.py --build` passed with Apple Silicon macOS 27.2.1,
+Ubuntu 24.04 ARM64 and translated Linux x86-64. Both native platforms passed
+34 Blood tests, including the [recovery table](../src/recovery_tests.blood):
+4 receipt states × 3 binding states, 6 valid images. Across 24 replay queries
+(2 keys × 2 intents on each valid image), only the matching key and intent
+on each of the two tagged, bound receipts returned the original ID.
+
+- On both native platforms the [CLI drill](../tests/recovery.py) preserved
+  legacy untagged and pre-ceiling placements, detected an older cut after a
+  new binding and leave, and replayed from an absent home without creating it.
+  Input and intent changes failed; the launch marker stayed at one. Controller
+  bytes, inodes and modification times stayed unchanged during backup and
+  verification. A child-only 16-byte file limit, FIFO, symlink, oversize,
+  checksum damage and rechecksummed invalid versions, bindings, tags and scores
+  failed. Existing destinations and paths back into the controller were refused.
+  Missing, changed, duplicate and locally reused identity pins blocked checks;
+  no ID was minted. These tests use only throwaway homes and synthetic data.
+- On macOS also built `b77b2bc` and `c7bd380` from separate `git archive`
+  exports of `package.blood package.lock src` with the pinned Blood compiler.
+  Repeat `python3 tests/recovery.py --legacy /path/to/b77b2bc/marrow /path/to/c7bd380/marrow`.
+  The first binary joined local and ran an untagged attempt; the second wrote
+  a binding. The current CLI read the old output and recovered the original
+  keyed ID live and offline. The default drill uses reconstructed legacy
+  formats and checks the request fingerprint recorded by `c7bd380`.
+  In a separate Mac drill an exclusive `fleet.lock` held up backup until
+  release; 1,025 submission entries were refused before publication.
+- On Linux ARM64 [strace](../tests/persistence.py) injected EIO at the file
+  and parent sync; both backups failed and could not overwrite the destination.
+  After SIGKILL at binding directory sync before send, a fresh backup restored
+  an unconfirmed ID without creating an attempt. The [fleet run](../tests/fleet.py)
+  recovered the decision and keyed ID with the translated worker stopped.
+  Replacing that worker's identity later blocked live routing **but did not**
+  change the controller comparison, as expected for an offline metadata check.
+
+Bounded to a trusted, intact source and small controller images. No activatable
+restore, proof of freshness after source loss, remote clone detection, live
+rollback, worker or artifact recovery, hostile input assurance, native x86-64
+or power-loss evidence. Never turn a successful comparison into authority to
+repeat work or bring another controller online.
 
 ## Replicated control models
 

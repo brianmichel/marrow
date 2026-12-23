@@ -105,6 +105,29 @@ See [dispatch persistence and its limits](docs/specifications/persistence.md).
 See the [three-node demo and measured results](docs/evidence/fleet.md) and
 [fleet protocol](docs/specifications/fleet.md).
 
+### Verify controller history across an upgrade
+
+Pause submissions and membership edits. From the **one original controller**,
+use a new file in a private directory outside all Marrow homes:
+
+```sh
+cut=$(mktemp -d)/controller.marrow
+./marrow backup "$cut"
+./marrow restore "$cut"                            # verify and count records in memory
+./marrow restore "$cut" lookup report-001          # if previously submitted
+./marrow restore "$cut" schedule --key report-001 -- uname -a
+./marrow verify-backup "$cut"                      # compare before resuming writes
+```
+
+Use the candidate binary for read-only checks of an older home. `restore` is
+**offline only**: it can also `explain ID`. Keyed replay reads any supplied
+input files but never launches or caches work. Missing or conflicting keys
+fail. The backup contains sensitive roster, decision and binding metadata,
+not worker state, logs or artifacts. A stale file can omit accepted work;
+never start a second controller from a copy or clone a node identity. If
+verification fails, preserve both sides and investigate. See the [format,
+8 MiB limit and recovery assumptions](docs/specifications/recovery.md).
+
 ## Diagnose incomplete work
 
 ```sh
@@ -270,6 +293,7 @@ sh tests/smoke.sh ./marrow
 sh tests/supervision.sh ./marrow  # kills only its own throwaway supervisor
 sh tests/ui.sh ./marrow  # requires curl
 python3 tests/submissions.py  # concurrent clients and lost responses
+python3 tests/recovery.py     # legacy controller upgrade and isolated replay
 python3 tests/transport.py    # SSH policy, reply limits and concurrent probes; requires two CPUs
 python3 tests/doctor.py       # missing evidence, damaged files and bounded attach
 python3 tests/admission.py    # worker limits and stale starts; requires at least two CPUs

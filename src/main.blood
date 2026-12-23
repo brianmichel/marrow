@@ -16,6 +16,9 @@ Marrow · task execution
       --input PATH   --output NAME     Repeat for multiple files
       --key KEY                    Deduplicate submissions in this controller home
   marrow lookup KEY                Find the original scheduled ID offline
+  marrow backup FILE               Save a new controller-only backup outside the home
+  marrow verify-backup FILE        Compare backup to the current controller
+  marrow restore FILE [QUERY]      Offline only: lookup, explain or keyed schedule replay
   marrow reconcile ID              Confirm a lost acknowledgement without relaunching
   marrow placements                List scheduled attempt IDs and destinations
   marrow explain ID                Show the recorded decision as JSON
@@ -173,6 +176,12 @@ priv fn cli(args: Vec<str>, direct: bool = false) -> u8
             std.sys.Stdio.write_out("${std.time.format_rfc3339(std.sys.Clock.wall())}   Heartbeat $i / 20\n")?
             std.sys.Clock.sleep(std.time.millis(1000))
         }
+        return 0
+    }
+    if verb == "restore" { restore(args)?; return 0 }
+    if verb == "backup" || verb == "verify-backup" {
+        if args.len() != 2 { fail std.sys.io(.Invalid, "$verb FILE") }
+        backup(root_dir(false)?, args[1], verb == "backup")?
         return 0
     }
     let root = root_dir(verb != "doctor")?

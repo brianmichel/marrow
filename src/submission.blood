@@ -12,9 +12,13 @@ priv fn binding_path(root: str, key: str) -> str fails { std.sys.IoError } {
     "$root/submissions/${fingerprint(key)}.json"
 }
 
+priv fn valid_binding(saved: Binding) -> bool {
+    saved.version == 1 && valid_id(saved.id) && lowercase_hex(saved.intent, 64)
+}
+
 priv fn binding(root: str, path: str) -> Binding needs { std.sys.Fs } fails { std.sys.IoError } {
     let saved = read_json<Binding>(path)?
-    if saved.version != 1 || !valid_id(saved.id) || !lowercase_hex(saved.intent, 64) {
+    if !valid_binding(saved) {
         fail std.sys.io(.Invalid, path)
     }
     receipt(root, saved.id)?

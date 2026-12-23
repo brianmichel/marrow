@@ -11,7 +11,7 @@ priv struct Member {
     pub limit: u64 = 0,
 }
 
-@derive(std.Json)
+@derive(std.Json, Eq)
 priv struct Offer {
     pub identity: str,
     pub host: str,
@@ -23,7 +23,7 @@ priv struct Offer {
     pub executable: bool,
 }
 
-@derive(std.Json)
+@derive(std.Json, Eq)
 priv struct Candidate {
     pub member: Member,
     pub offer: Option<Offer> = .None,

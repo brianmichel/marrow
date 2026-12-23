@@ -1,0 +1,38 @@
+namespace marrow
+
+test "controller restore only replays an exact key and intent on a tagged receipt" {
+    let pin = "0123456789abcdef0123456789abcdef0123456789abcdef"
+    let member = Member { alias: "retired", identity: pin.clone(), target: "ssh:old" }
+    let offer = Offer { identity: pin.clone(), cpus: 1, host: "lab", capabilities: ["linux", "arm64"], active: 0, executable: true }
+    let plan = Plan { policy: "locality", workspace: Workspace {}, requirements: [], selected: .Some(member.clone()),
+        candidates: [evaluate(member, offer, [], Workspace {})] }
+    let accepted: u64 = 0
+    let replayed: u64 = 0
+    // No placement, legacy, unconfirmed, confirmed × absent, matching, dangling binding.
+    for cut in 0..4 {
+        for link in 0..3 {
+            let image = ControllerImage { version: 1, roster: Roster {}, placements: [], submissions: [] }
+            if cut != 0 {
+                image.placements.push(Receipt { version: if cut == 1 { 1 } else { 2 }, id: "1-1", plan: plan.clone(),
+                    dispatch: if cut == 1 { "" } else { pin.clone() }, acknowledged: cut == 3, program: "true", name: .None })
+            }
+            if link != 0 {
+                image.submissions.push(SavedSubmission { digest: fingerprint("key"),
+                    binding: Binding { id: if link == 1 { "1-1" } else { "2-2" }, intent: fingerprint("first") } })
+            }
+            let result = try validate_image(image)
+            let bound = cut >= 2 && link == 1
+            assert result.is_ok() == (link == 0 || bound)
+            if result.is_err() { continue }
+            accepted += 1
+            for key in ["key", "Key"] {
+                for intent in ["first", "other"] {
+                    let outcome = try replay_submission(image, key, fingerprint(intent))
+                    assert outcome.is_ok() == (bound && key == "key" && intent == "first")
+                    if outcome is .Ok(id) { assert id == "1-1"; replayed += 1 }
+                }
+            }
+        }
+    }
+    assert accepted == 6 && replayed == 2
+}
