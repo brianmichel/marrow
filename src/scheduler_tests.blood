@@ -100,7 +100,7 @@ impl verify.Model<Admission, Change> for SlotModel {
             .Submit => {
                 if s.membership != .Absent && s.connected {
                     let member = Member { alias: "a", target: "local", identity: "original", limit: 1, drained: s.membership == .Drained }
-                    let offer = Offer { identity: "original", host: "lab", cpus: 2, active: s.active.to_u64(), capabilities: [] }
+                    let offer = Offer { identity: "original", host: "lab", cpus: 2, active: s.active.to_u64(), capabilities: [], executable: true }
                     let candidate = evaluate(member, offer, [], Workspace {})
                     if choose([move candidate], "locality") is .Some(_) { next.active += 1 }
                 }
@@ -168,7 +168,7 @@ impl verify.Model<WorkerState, WorkerEvent> for WorkerModel {
             _ => {
                 let a = event == .ProbeA || event == .AdmitA
                 let member = Member { alias: "controller", target: "local", identity: "worker", limit: if a { 1 } else { 4 } }
-                let offer = Offer { identity: "worker", host: "lab", cpus: 2, ceiling: s.ceiling, active: s.active, capabilities: [] }
+                let offer = Offer { identity: "worker", host: "lab", cpus: 2, ceiling: s.ceiling, active: s.active, capabilities: [], executable: true }
                 let check = evaluate(member, offer, [], Workspace {})
                 let eligible = check.reason == "eligible"
                 let expected: u64 = if a || s.ceiling == 1 { 1 } else { 2 }

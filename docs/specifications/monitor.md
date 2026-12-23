@@ -28,3 +28,9 @@ supervisor.
 Cancel is an idempotent request, not a completion report. Recheck the record
 before writing its marker. A demo action starts only a fixed local sample.
 Interruption of either UI must leave supervised tasks running.
+
+Read the launch fragment into page memory, then replace the current history
+entry with the bare path before fetching data. Never save the bearer in browser
+storage, follow API redirects or cache the launch page. Reloading requires
+reopening the private link. This cannot erase terminal scrollback, clipboard,
+prior browser sync or logs a workload wrote. Keep the link out of task output.

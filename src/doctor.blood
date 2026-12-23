@@ -91,9 +91,34 @@ priv fn diagnose_attempt(root: str, id: str, pin: Option<FleetRequest>) -> Obser
     obs
 }
 
-priv fn valid_observation(obs: Observation) -> bool {
-    for issue in obs.issues { if cells(issue, 160) != issue { return false } }
-    let .Some(phase) = obs.phase else { return obs.state == "unknown" && obs.code is .None }
+priv fn valid_observation(obs: Observation, work: Workspace) -> bool {
+    let .Some(phase) = obs.phase else {
+        let unknowns: Vec<str> = ["invalid_identity", "identity_mismatch", "orphaned_receipt", "unreadable_attempt",
+            "invalid_attempt_directory", "unverified_dispatch", "missing_record", "invalid_record_or_supervision"]
+        return obs.state == "unknown" && obs.code is .None && obs.issues.len() == 1 && unknowns.contains(obs.issues[0])
+    }
+    if obs.issues.len() > 40 { return false }
+    let known: Vec<str> = ["missing_or_invalid_log", "missing_workspace", "invalid_workspace", "workspace_mismatch"]
+    let uncertain = false
+    let lost = false
+    for issue in obs.issues {
+        if issue.len() > 160 { return false }
+        if known.contains(issue) { continue }
+        if issue == "unclaimed" || issue == "missing_lock" { uncertain = true; continue }
+        if issue == "supervisor_lost" { lost = true; continue }
+        if !issue_message(issue).is_empty() && obs.code == .Some(125) { continue }
+        if phase == "succeeded" && (issue == "missing_results" || issue == "invalid_results") { continue }
+        let parts = issue.split(":")
+        if parts.len() != 2 { return false }
+        if parts[0] == "missing_input" || parts[0] == "invalid_input" {
+            let declared = false
+            for file in work.inputs { if file.name == parts[1] { declared = true } }
+            if declared { continue }
+        }
+        if phase == "succeeded" && (parts[0] == "missing_output" || parts[0] == "invalid_output") && work.outputs.contains(parts[1]) { continue }
+        return false
+    }
+    if uncertain != (obs.state == "unknown") || lost != (obs.state == "unsupervised") { return false }
     if phase == "pending" || phase == "running" || phase == "cancelling" {
         return obs.code is .None && (obs.state == phase || obs.state == "unknown" || obs.state == "unsupervised")
     }
@@ -106,14 +131,8 @@ priv fn valid_observation(obs: Observation) -> bool {
     }
 }
 
-priv fn diagnose_receipt(root: str, entry: Receipt, contact: bool) -> Observation needs { std.sys.Fs, std.sys.Process } {
+priv fn diagnose_receipt(root: str, entry: Receipt, contact: bool) -> Observation needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let .Some(node) = entry.plan.selected else { return unknown("invalid_receipt") }
-    if !lowercase_hex(node.identity, 48) || !valid_workspace(entry.plan.workspace) { return unknown("invalid_receipt") }
-    let eligible = false
-    for candidate in entry.plan.candidates {
-        if candidate.member == node && candidate.reason == "eligible" { eligible = true }
-    }
-    if !eligible { return unknown("invalid_receipt") }
     let req = FleetRequest { version: 4, op: "diagnose", id: entry.id.clone(), identity: node.identity.clone(),
         dispatch: entry.dispatch.clone(), workspace: entry.plan.workspace.clone() }
     if node.target == "local" { return diagnose_attempt(root, entry.id, .Some(req)) }
@@ -122,11 +141,11 @@ priv fn diagnose_receipt(root: str, entry: Receipt, contact: bool) -> Observatio
         std.sys.IoError { kind: .Invalid, .. } => return unknown("invalid_exchange"),
         std.sys.IoError { .. } => return Observation { state: "offline", issues: ["transport_unavailable"] },
     }
-    if reply.id == entry.id && reply.observation is .Some(obs) && valid_observation(obs) { return obs.clone() }
+    if reply.observation is .Some(obs) && valid_observation(obs, req.workspace) { return obs.clone() }
     unknown("invalid_exchange")
 }
 
-priv fn diagnose_id(root: str, id: str, contact: bool) -> Report needs { std.sys.Fs, std.sys.Process } {
+priv fn diagnose_id(root: str, id: str, contact: bool) -> Report needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     if std.sys.Fs.exists("$root/placements/$id.json") ?? true {
         let entry = receipt(root, id) catch { std.sys.IoError { .. } => return Report { id: id.clone(), observation: unknown("invalid_receipt") } }
         return Report { id: id.clone(), acknowledged: .Some(entry.acknowledged), observation: diagnose_receipt(root, entry, contact) }
@@ -150,7 +169,7 @@ priv fn advice(report: Report) -> str {
     ""
 }
 
-priv fn doctor(root: str, args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn doctor(root: str, args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     let json = args[args.len() - 1] == "--json"
     let count = if json { args.len() - 1 } else { args.len() }
     if count > 2 || (count == 2 && !valid_id(args[1])) { fail std.sys.io(.Invalid, "doctor [ID] [--json]") }

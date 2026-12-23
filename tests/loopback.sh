@@ -22,6 +22,11 @@ printf '%s\n' 'ListenAddress 127.0.0.1' 'Port 2271' 'PidFile /root/test-ssh/pid'
 trap 'read -r server < pid; kill "$server"' EXIT
 export PATH=/root/test-ssh:/usr/local/bin:/usr/bin:/bin
 export MARROW_HOME=/tmp/control-fleet
+mv trusted pinned
+if marrow join loop ssh:loop-test 2>/dev/null; then exit 1; fi
+test ! -e trusted
+test ! -e "$MARROW_HOME/fleet.json"
+mv pinned trusted
 marrow join loop ssh:loop-test
 marrow nodes
 printf 'a trusted SSH round trip\n' > input.txt

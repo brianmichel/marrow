@@ -28,17 +28,21 @@ request() {
 auth() { request -H "@$MARROW_HOME/auth" "$@"; }
 post() { auth -H "Origin: $base" -X POST "$@"; }
 
-test "$(request "$base/")" = 200
+test "$(request -D "$MARROW_HOME/headers" "$base/")" = 200
+grep -qi '^Cache-Control: no-store' "$MARROW_HOME/headers"
 grep -q 'Task monitor' "$MARROW_HOME/reply"
+grep -Fq "history.replaceState(null, '', location.pathname)" "$MARROW_HOME/reply"
+grep -Fq "redirect:'error'" "$MARROW_HOME/reply"
 test "$(request "$base/attempts")" = 403
 test "$(request "$base/node")" = 403
 test "$(request "$base/fleet")" = 403
 "$bin" join here local
-scheduled=$("$bin" schedule --name 'UI placement' -- true)
+scheduled=$("$bin" schedule --name 'UI placement' -- true private-argument)
 "$bin" attach "$scheduled"
 test "$(auth "$base/fleet")" = 200
 grep -q '"alias":"here"' "$MARROW_HOME/reply"
 grep -q "$scheduled" "$MARROW_HOME/reply"
+if grep -q private-argument "$MARROW_HOME/reply"; then exit 1; fi
 test "$(auth "$base/node")" = 200
 grep -q '"hostname"' "$MARROW_HOME/reply"
 test "$(auth -H 'Host: example.org' "$base/attempts")" = 403
@@ -47,6 +51,7 @@ test "$(post "$base/demo")" = 201
 id=$(tr -d '"' < "$MARROW_HOME/reply")
 test "$(auth "$base/attempts")" = 200
 grep -q "$id" "$MARROW_HOME/reply"
+if grep -q private-argument "$MARROW_HOME/reply"; then exit 1; fi
 test "$(auth "$base/logs/not-an-id")" = 400
 test "$(auth "$base/logs/$id")" = 200
 test "$(post "$base/cancel/$id")" = 202

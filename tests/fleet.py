@@ -31,6 +31,7 @@ def build(suffix):
     blood('test', '--engine', 'native')
     blood('build', '-o', './marrow')
     print(run('python3', ROOT / 'tests/submissions.py').decode().strip())
+    print(run('python3', ROOT / 'tests/transport.py', BIN).decode().strip())
     print(run('python3', ROOT / 'tests/admission.py', BIN).decode().strip())
     print(run('python3', ROOT / 'tests/doctor.py', BIN).decode().strip())
     print(run('python3', ROOT / 'tests/storage.py', BIN).decode().strip())
@@ -62,6 +63,7 @@ def build(suffix):
         execute('env', 'BLOOD_CPU=generic', '/blood/blood', 'build', '--target', 'linux-x64', '-o', './marrow-x64')
         for test in ('smoke', 'ui', 'supervision'):
             print(execute('sh', f'tests/{test}.sh', './marrow-arm64').decode().strip())
+        print(execute('python3', 'tests/transport.py', './marrow-arm64').decode().strip())
         print(execute('python3', 'tests/admission.py', './marrow-arm64').decode().strip())
         print(execute('python3', 'tests/doctor.py', './marrow-arm64').decode().strip())
         print(execute('python3', 'tests/storage.py', './marrow-arm64').decode().strip())

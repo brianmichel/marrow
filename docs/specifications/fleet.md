@@ -156,3 +156,28 @@ outcome. No usable connection (`offline`, including transport failure or an
 older worker rejecting v4) is distinct from both a missing attempt and a
 recorded failure. Never automatically reconcile, release a slot or redispatch.
 This adds no persisted format. Both ends must run a matching build.
+
+## Exchange boundaries
+
+Apply the [target assumptions](target.md#transport-boundaries). One invocation
+per exchange. Limit the request and fetch reply to 12 MiB each, other replies
+to 64 KiB. A conforming worker consumes the request before replying. Never
+buffer arbitrary subprocess output while writing, never relay its stderr, and
+require EOF, successful exit and strict UTF-8 before decoding. Allow 10 seconds
+for probe or diagnosis and 60 seconds for other operations including transfer.
+On overflow, timeout or invalid evidence fail closed. Preserve an unconfirmed
+binding if start may have been sent. No retry or fallback. Do not interpret an
+error as a remote command outcome.
+
+Check known request fields for the operation and version before identity
+creation or admission: no foreign fields with non-default values, extra probe
+arguments, malformed tags, oversized slot limits, invalid names, arguments,
+requirements or manifests. Require a versioned reply with just the expected
+payload kind. Check offer dimensions, printable host, portable capabilities
+and unique hits drawn from the requested inputs before persisting an offer.
+Only admit known diagnosis issue codes and findings for declared files. Check
+artifact metadata and expected encoded length before decoding, then verify the
+bytes as before. No new persisted format or wire version; matching writers
+already send these fields. This is semantic validation after typed JSON
+decoding, not canonical JSON, a heap quota, or authentication. Metadata
+including labels, program paths, hostnames and filenames must be non-secret.

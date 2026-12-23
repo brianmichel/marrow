@@ -55,6 +55,7 @@ priv layer Dashboard(move root: str, move host: str, move token: str, move info:
             return http.Response.text(200, PAGE.clone())
                 .with_content_type("text/html; charset=utf-8")
                 .with_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+                .with_header("Cache-Control", "no-store")
                 .with_header("Referrer-Policy", "no-referrer")
         }
         if req.header("Authorization") != .Some("Bearer $token") ||

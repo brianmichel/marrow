@@ -41,7 +41,7 @@ priv fn confirms(id: str, dispatch: str, reply: FleetReply) -> bool {
 }
 
 priv fn reconcile(root: str, id: str)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     let entry = receipt(root, id)?
     let path = "$root/placements/$id.json"
     sync_path(root)?

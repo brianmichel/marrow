@@ -156,9 +156,11 @@ and terminal console show local attempts. Neither monitor must stay open.
 
 The [dashboard](docs/specifications/monitor.md) and all assets ship inside the
 binary. It listens on a random port on `127.0.0.1`. Anyone with the link and
-local access can read logs and cancel work. Do not share it or forward the port.
-Ctrl-C stops the server and invalidates the link. Arbitrary commands can only
-be submitted through the CLI.
+local access can read logs and cancel work. The page removes the fragment
+from the current history entry; reopen the private link after refreshing.
+Do not share it, capture it in task logs or forward the port. Ctrl-C stops the
+server and invalidates the link. Arbitrary commands can only be submitted
+through the CLI.
 
 ## Submit your own command
 
@@ -243,9 +245,18 @@ container rm marrow-lab
 ```
 
 **SSH is an experimental lab bridge.** Use a known host with noninteractive
-login and a client/server pair supporting hybrid key exchange. Host and user
-signatures can still be classical. This is not production post-quantum identity.
-See [the protocol and failure model](docs/specifications/target.md).
+login, trusted local SSH configuration and a client/server pair supporting
+hybrid key exchange. Marrow refuses classical-only exchange. Host and user
+signatures can still be classical. This is not production post-quantum
+identity or delegated agent access.
+
+Allow 5 seconds for SSH algorithm discovery, then 10 seconds per fleet probe
+or diagnosis and 60 seconds per other exchange. Following `attach` output and
+interactive `console` have no total timeout. A transport timeout can leave
+work running. Check `doctor`, `lookup` and `reconcile` before retrying.
+Fleet calls suppress raw transport stderr; check the trusted target directly
+for details. `on` streams raw output, including diagnostics. See [the protocol
+and failure model](docs/specifications/target.md).
 
 ## Verify
 
@@ -257,6 +268,7 @@ sh tests/smoke.sh ./marrow
 sh tests/supervision.sh ./marrow  # kills only its own throwaway supervisor
 sh tests/ui.sh ./marrow  # requires curl
 python3 tests/submissions.py  # concurrent clients and lost responses
+python3 tests/transport.py    # isolated SSH policy, reply limits and malformed control traffic
 python3 tests/doctor.py       # missing evidence, damaged files and bounded attach
 python3 tests/admission.py    # worker limits and stale starts; requires at least two CPUs
 python3 tests/persistence.py  # isolated file-size limit; Linux sync faults run in fleet --build

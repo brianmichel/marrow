@@ -43,13 +43,13 @@ impl verify.Model<DispatchPhase, DispatchAction> for DispatchModel {
             .Crash => { if phase == .Bound { return .Some(.LostBeforeSend) } },
             .Accept => { if phase == .Bound { return .Some(.Accepted) } },
             .Recover => {
-                let reply = if accepted { FleetReply { id: "1-2", dispatch: tag.clone() } } else { FleetReply {} }
+                let reply = if accepted { FleetReply { version: 1, id: "1-2", dispatch: tag.clone() } } else { FleetReply { version: 1 } }
                 assert confirms(saved.id, tag, reply) == accepted
                 if accepted { return .Some(.Confirmed) }
             },
             .ForeignReply => {
-                assert !confirms(saved.id, tag, FleetReply { id: "1-2", dispatch: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" })
-                assert !confirms(saved.id, tag, FleetReply { id: "9-9", dispatch: tag.clone() })
+                assert !confirms(saved.id, tag, FleetReply { version: 1, id: "1-2", dispatch: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" })
+                assert !confirms(saved.id, tag, FleetReply { version: 1, id: "9-9", dispatch: tag.clone() })
             },
         }
         .Some(phase)

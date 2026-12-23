@@ -21,16 +21,42 @@ priv fn roster(root: str) -> Roster needs { std.sys.Fs } fails { std.sys.IoError
     state
 }
 
-priv fn probe(target: str, request: FleetRequest) -> Offer needs { std.sys.Process } fails { std.sys.IoError } {
+priv fn valid_offer(offer: Offer, work: Workspace) -> bool {
+    if !lowercase_hex(offer.identity, 48) || offer.cpus == 0 || offer.cpus > MAX_SLOTS || offer.ceiling > MAX_SLOTS ||
+        offer.host.trim().is_empty() || offer.host.len() > 255 || cells(offer.host, 255) != offer.host ||
+        offer.capabilities.len() > 44 || offer.hits.len() > work.inputs.len() { return false }
+    let seen: Vec<str> = []
+    let platform = false
+    let arch = false
+    for cap in offer.capabilities {
+        if seen.contains(cap) { return false }
+        if cap == "macos" || cap == "linux" {
+            if platform { return false }
+            platform = true
+        } else if cap == "arm64" || cap == "x86_64" || cap == "unknown" {
+            if arch { return false }
+            arch = true
+        } else if cap != "gpu:nvidia" && !(cap.starts_with("tool:") && portable(cap[5..cap.len()])) { return false }
+        seen.push(cap.clone())
+    }
+    if !platform || !arch { return false }
+    let inputs: Vec<str> = []
+    for file in work.inputs { inputs.push(file.digest.clone()) }
+    for hit in offer.hits {
+        if !inputs.contains(hit) || seen.contains(hit) { return false }
+        seen.push(hit.clone())
+    }
+    true
+}
+
+priv fn probe(target: str, request: FleetRequest) -> Offer needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
     let reply = exchange(target, request)?
     let .Some(offer) = reply.offer else { fail std.sys.io(.Invalid, "invalid probe response") }
-    if !lowercase_hex(offer.identity, 48) || offer.cpus == 0 || offer.cpus > MAX_SLOTS || offer.ceiling > MAX_SLOTS {
-        fail std.sys.io(.Invalid, "invalid identity or capacity")
-    }
+    if !valid_offer(offer, request.workspace) { fail std.sys.io(.Invalid, "invalid probe offer") }
     offer.clone()
 }
 
-priv fn observe_member(member: Member, request: FleetRequest) -> Candidate needs { std.sys.Process } {
+priv fn observe_member(member: Member, request: FleetRequest) -> Candidate needs { std.sys.Process, std.sys.Clock } {
     let offer = probe(member.target, request) catch {
         std.sys.IoError { .. } => return Candidate { member: member.clone(), reason: "unavailable" },
     }

@@ -21,10 +21,17 @@ priv fn receipt(root: str, id: str) -> Receipt needs { std.sys.Fs } fails { std.
         2 => lowercase_hex(entry.dispatch, 48),
         _ => false,
     }
-    if !valid || entry.id != id || entry.plan.version != 1 || entry.plan.selected is .None {
+    let .Some(node) = entry.plan.selected else { fail std.sys.io(.Invalid, path) }
+    if !valid || entry.id != id || entry.plan.version != 1 || !lowercase_hex(node.identity, 48) ||
+        !portable(node.alias) || node.alias.starts_with("-") || node.limit > MAX_SLOTS || !valid_workspace(entry.plan.workspace) {
         fail std.sys.io(.Invalid, path)
     }
-    entry
+    // An empty identity must never downgrade a pinned operation to direct access.
+    for candidate in entry.plan.candidates {
+        if candidate.member == node && candidate.reason == "eligible" && candidate.offer is .Some(offer) &&
+            evaluate(node, offer, entry.plan.requirements, entry.plan.workspace).reason == "eligible" { return entry }
+    }
+    fail std.sys.io(.Invalid, path)
 }
 
 priv fn placement_ids(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -51,7 +58,7 @@ priv fn show_placements(root: str) needs { std.sys.Fs, std.sys.Stdio } fails { s
 }
 
 priv fn fetch_result(root: str, entry: Receipt, name: str, dest: str)
-    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
     let id = entry.id
     let .Some(member) = entry.plan.selected else { fail std.sys.io(.Invalid, id) }
     if !entry.plan.workspace.outputs.contains(name) { fail std.sys.io(.Invalid, "not a declared output") }
@@ -65,7 +72,7 @@ priv fn fetch_result(root: str, entry: Receipt, name: str, dest: str)
 }
 
 priv fn distribute(root: str, plan: Plan, member: Member) -> u64
-    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
     let present: Vec<str> = []
     for candidate in plan.candidates {
         if candidate.member == member && candidate.offer is .Some(offer) { present = offer.hits.clone() }

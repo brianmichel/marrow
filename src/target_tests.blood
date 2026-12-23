@@ -84,5 +84,29 @@ test "forwarding accepts task arguments but never recursive control commands" {
     assert !allowed_command(["run", "--", "a\x00b"])
     assert !valid_target("-oProxyCommand=bad")
     assert !valid_target("host other")
+    assert !valid_target("me@-host")
+    assert !valid_target("me@@host")
+    assert !valid_target("")
     assert valid_target("me@lab-01")
+}
+
+test "fleet request versions and dispatch tags admit only their operation table" {
+    let tag = "0123456789abcdef0123456789abcdef0123456789abcdef"
+    let ops: Vec<str> = ["probe", "start", "store", "fetch", "confirm", "diagnose", "other"]
+    let allowed: Vec<str> = ["1:probe:0", "1:start:0", "1:store:0", "1:fetch:0", "2:start:1", "2:fetch:1",
+        "2:confirm:0", "3:probe:0", "3:start:1", "4:diagnose:0", "4:diagnose:1"]
+    let tags = ["", tag.clone(), "bad"]
+    for version in 0..6 {
+        for op in ops {
+            for i in 0..tags.len() {
+                let req = FleetRequest { version: version.to_u8(), op: op.clone(), dispatch: tags[i].clone() }
+                if op != "probe" { req.identity = tag.clone() }
+                if op != "probe" && op != "store" { req.id = "1-2" }
+                if op == "start" { req.args = ["true"] }
+                if op == "fetch" { req.name = .Some("file") }
+                if op == "store" { req.file = .Some(Artifact { name: "file", size: 0, digest: fingerprint("") }) }
+                assert valid_request(req) == allowed.contains("$version:$op:$i")
+            }
+        }
+    }
 }

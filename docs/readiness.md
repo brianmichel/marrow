@@ -11,7 +11,7 @@ protocol or runtime require rerunning relevant checks.
 | Placement and capacity | [Bounded scheduler](../src/scheduler_tests.blood), [worker ceilings and stale probes](#worker-admission) | Resource pressure, changing CPU quotas, sustained contention and scale tests |
 | Replicated control | [Authority boundary](adr/0002-fleet-authority.md) | Model partitions, terms, quorum changes and restart; implement and test replicated state, snapshots and fencing before HA claims |
 | Execution and storage | [Verified transfer](specifications/fleet.md), [bounded logs and objects](#bounded-logs-and-objects), [dispatch faults](#dispatch-sync-cuts) | Isolation, aggregate history and workspace limits, retention that preserves live attempts and submission bindings, sustained volume exhaustion and recovery |
-| Identity and delegation | Pinned node and dispatch IDs, loopback access controls, [SSH lab transport](specifications/target.md) | Reviewed post-quantum authentication and transport, enrollment, revocation and least-authority agent grants; never substitute random tags for authentication |
+| Identity and delegation | Pinned node and dispatch IDs, loopback access controls, [bounded lab transport](#control-exchanges) | Reviewed post-quantum authentication and transport, enrollment, revocation and least-authority agent grants; never substitute random tags for authentication |
 | Operations | Local CLI, [diagnosis](#read-only-diagnosis) and [dashboard](specifications/monitor.md) | Fleet health monitoring, clean upgrade/rollback and recovery drills |
 | Release and performance | Native Apple Silicon and Linux ARM64, translated Linux x86-64 | Native x86-64 evidence, reproducible build and provenance checks, sustained fault and load runs against [budgets](architecture.md) |
 
@@ -28,6 +28,7 @@ sh tests/smoke.sh ./marrow
 sh tests/supervision.sh ./marrow
 sh tests/ui.sh ./marrow
 python3 tests/submissions.py
+python3 tests/transport.py
 python3 tests/doctor.py
 python3 tests/admission.py  # requires at least two available CPUs
 python3 tests/persistence.py
@@ -41,6 +42,51 @@ access. Its output identifies the exact binaries tested. Use disposable state;
 never corrupt, stop or replace an operator's nodes to exercise a failure path.
 Do not report skipped gates as passing. Record the platform, workload, failure
 injection, expected result, observed result and remaining limits for each drill.
+
+## Control exchanges
+
+2026-12-23, Blood 0.0.19: [transport budgets and trust](specifications/target.md#transport-boundaries),
+[worker validation](specifications/fleet.md#exchange-boundaries) and
+[dashboard](specifications/monitor.md). `python3 -u tests/fleet.py --build`
+passed on Apple Silicon macOS 27.2.1, Ubuntu 24.04 ARM64 and translated Linux
+x86-64. Both native platforms passed 19 Blood tests. The [request table](../src/target_tests.blood)
+matched 126 cases: versions 0–5, six operations plus an unknown, and absent,
+valid or malformed dispatch tags. Eleven combinations were allowed with
+otherwise valid fields. This does not enumerate arbitrary JSON or pipe traces.
+
+- On both native platforms the [SSH shim](../tests/transport.py) blocked a
+  classical-only list, a failed query printing a hybrid name, excess output
+  and a 5-second stall before connecting. With one supported hybrid the
+  recorded command allowed only that algorithm. Exit 255 did not retry.
+  [Loopback OpenSSH](../tests/loopback.sh) inside the disposable ARM64 builder
+  refused an unknown host without adding it. Restoring the pinned key allowed
+  commands and artifact transfer. The fixture uses **classical Ed25519** host
+  and user signatures; it does not establish PQ authentication.
+- A 64 KiB target request and probe reply passed, one extra byte failed.
+  Malformed envelopes, invalid UTF-8, foreign hits, invalid capabilities and
+  missing executable evidence did not register a node. A probe closing stdout
+  without exiting timed out at 10 seconds. Raw fleet stderr and a synthetic
+  argument stayed out of controller output and saved JSON. A malformed start
+  reply remained unconfirmed until reconciliation. A receipt with an empty
+  identity triggered no transport. Invalid diagnosis findings did not become
+  a command outcome.
+- Separate Mac drill: held both worker stdin pipes open after valid JSON,
+  stalled a direct `history`, and blocked a 1 MiB transfer with a shim writing
+  1 MiB before reading. All four reported timeout at about 60 seconds; no
+  placement or worker action from the incomplete sends. The first transfer
+  fixture shared the cache, skipping store and instead rejecting an oversized
+  start reply. Separate homes exercised the intended backpressure.
+- [UI checks](../tests/ui.sh) found no synthetic command argument in either
+  view and verified no-store and the served script. A Node VM with simulated
+  history removed a fixture fragment while retaining the in-page token.
+  Not a real browser history, clipboard or sync test.
+
+**Still lab only.** No authenticated remote agent API, reviewed mutual PQ
+identity, enrollment, rotation, revocation, recovery or delegated grants.
+No WAN, hostile worker, native x86-64 or blocked kernel I/O coverage. Limits
+apply to one exchange, not total scheduling time or memory. Direct commands
+still stream raw bytes. Never put secrets in task metadata, arguments, files
+or output; these checks do not redact workload data.
 
 ## Bounded logs and objects
 

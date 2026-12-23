@@ -20,7 +20,7 @@ priv struct Offer {
     pub ceiling: u64 = 0,
     pub active: u64,
     pub hits: Vec<str> = [],
-    pub executable: bool = true,
+    pub executable: bool,
 }
 
 @derive(std.Json)
