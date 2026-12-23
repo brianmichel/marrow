@@ -3,7 +3,7 @@ namespace marrow
 @derive(Copy, Eq, Hash)
 pub enum Phase { Pending, Running, Cancelling, Succeeded, Failed, Cancelled }
 
-@derive(Copy, Eq, Hash)
+@derive(Copy, Eq, Hash, std.Json)
 pub enum Event { Start, Cancel, Succeed, Fail }
 
 /// Apply one ordered event for the same attempt. An unchanged phase is a no-op.
