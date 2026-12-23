@@ -86,6 +86,11 @@ not lost disks, multiple independent controllers or repeated external effects.
 Upgrade workers before scheduling with a newer controller; legacy placements
 remain readable but lack dispatch tags.
 
+Use a local filesystem that supports file and directory sync. A storage error
+can leave a visible binding or an accepted task even when `schedule` exits
+nonzero. Check `lookup` and `reconcile` before considering another submission.
+See [dispatch persistence and its limits](docs/specifications/persistence.md).
+
 See the [three-node demo and measured results](docs/evidence/fleet.md) and
 [fleet protocol](docs/specifications/fleet.md).
 
@@ -194,6 +199,7 @@ sh tests/smoke.sh ./marrow
 sh tests/supervision.sh ./marrow  # kills only its own throwaway supervisor
 sh tests/ui.sh ./marrow  # requires curl
 python3 tests/submissions.py  # concurrent clients and lost responses
+python3 tests/persistence.py  # isolated file-size limit; Linux sync faults run in fleet --build
 # Optional, on a running disposable target:
 sh tests/target.sh container:marrow-lab ./marrow
 # Apple Silicon, Apple container running, x86 translation, Python 3 and network:

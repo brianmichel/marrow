@@ -45,7 +45,7 @@ def build(suffix):
         execute('apt-get', 'update', '-qq')
         execute('env', 'DEBIAN_FRONTEND=noninteractive', 'apt-get', 'install', '-yqq', '--no-install-recommends',
                 'clang', 'git', 'curl', 'ca-certificates', 'libc6-dev', 'lld', 'gcc-x86-64-linux-gnu',
-                'libc6-dev-amd64-cross', 'openssh-server', 'procps')
+                'libc6-dev-amd64-cross', 'openssh-server', 'procps', 'python3', 'strace')
         url = 'https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-linux-arm64.tar.gz'
         checksum = '248d179c4d42c238a05ab8508b5de2c9ee32782290532274e8056393e46d1e90'
         execute('curl', '-fsSL', '--retry', '3', url, '-o', '/tmp/blood.tar.gz')
@@ -59,6 +59,7 @@ def build(suffix):
         execute('env', 'BLOOD_CPU=generic', '/blood/blood', 'build', '--target', 'linux-x64', '-o', './marrow-x64')
         for test in ('smoke', 'ui', 'supervision'):
             print(execute('sh', f'tests/{test}.sh', './marrow-arm64').decode().strip())
+        print(execute('python3', 'tests/persistence.py', './marrow-arm64', '--trace').decode().strip())
         print(execute('sh', 'tests/loopback.sh', name).decode().strip())
         for arch in ('arm64', 'x64'):
             run('container', 'cp', f'{name}:/work/marrow-{arch}', tools / f'marrow-linux-{arch}')

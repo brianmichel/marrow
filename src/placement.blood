@@ -143,12 +143,14 @@ priv fn place(root: str, args: Vec<str>)
     let entry = Receipt { id: id.clone(), dispatch: request.dispatch.clone(), name: name.clone(),
         program: command[0].clone(), plan: move plan, transferred: sent }
     std.sys.Fs.make_dir_all("$root/placements")?
+    sync_path(root)?
     let path = "$root/placements/$id.json"
     if std.sys.Fs.exists(path)? || std.sys.Fs.exists("$root/$id")? { fail std.sys.io(.Exists, id) }
-    std.sys.Fs.write_atomic(path, std.json.encode(entry))?
+    persist(path, std.json.encode(entry))?
     if !key_path.is_empty() {
         std.sys.Fs.make_dir_all("$root/submissions")?
-        std.sys.Fs.write_atomic(key_path, std.json.encode(Binding { id: id.clone(), intent: move intent }))?
+        sync_path(root)?
+        persist(key_path, std.json.encode(Binding { id: id.clone(), intent: move intent }))?
     }
     request.version = 2
     request.op = "start"
@@ -162,13 +164,16 @@ priv fn place(root: str, args: Vec<str>)
     }
     if !confirms(id, entry.dispatch, reply) { fail std.sys.io(.Invalid, "unconfirmed $id on ${member.alias}") }
     entry.acknowledged = true
-    std.sys.Fs.write_atomic(path, std.json.encode(entry))?
+    persist(path, std.json.encode(entry)) catch {
+        std.sys.IoError { kind, path: why } => fail std.sys.io(kind, "accepted $id on ${member.alias}; acknowledgement storage failed: $why"),
+    }
     std.sys.Stdio.write_out("$id\n")?
 }
 
 priv fn fleet_cli(root: str, args: Vec<str>)
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
     std.sys.Fs.with_lock("$root/fleet.lock", .Exclusive) {
+        if args[0] != "nodes" && args[0] != "plan" { sync_path("$root/..")? }
         if args[0] == "plan" || args[0] == "schedule" { place(root, args)? }
         else if args[0] == "reconcile" {
             if args.len() != 2 { fail std.sys.io(.Invalid, "reconcile ID") }

@@ -1,0 +1,46 @@
+# Dispatch persistence boundaries
+
+Assume one trusted private home per controller or node on a local filesystem
+with exclusive creation, atomic sibling rename, reliable advisory locks and
+working file **and directory** sync. The operator provisions a stable, readable
+parent for the home. No concurrent changes outside Marrow. Keep the existing
+versioned formats, names and lock scopes. No migration, deletion or recovery
+by relaunch. An older writer does not enforce these barriers.
+
+For a control record: write an exclusive sibling, request stable file sync,
+close, rename, then request stable sync of its directory. Also sync the parent
+of the home and of newly created state directories before relying on their
+entries. Do not skip the barrier because a prior process left a name visible.
+Any reported error stops this operation at that boundary. Before rename the
+old record stands; after rename the new record can be visible **even on
+failure**. Never unlink it to simulate rollback. A killed process may leave
+unreferenced staging files or an incomplete reservation.
+
+- Pin the node ID before offering or using it, and the roster before replying
+  to an edit. Recheck existing IDs under the creation lock and flush the
+  file and directory before use, including after an interrupted creation.
+- Under the controller lock, persist the unconfirmed placement, then the
+  optional submission binding, **then** send start. A receipt alone cannot
+  initiate work. Persist acknowledgement before reporting success. If this
+  last barrier fails, the task may already have run. Lookup and keyed replay
+  validate and re-sync the receipt and binding before returning an ID. Neither
+  retries dispatch, even for a binding visible after a failed flush.
+- At admission, persist the exclusive attempt directory, managed manifest
+  and dispatch tag (when applicable), then the pending record, before spawning
+  a supervisor or acknowledging acceptance. Reconciliation flushes the
+  validated worker evidence before confirming and persists the acknowledgement
+  on the controller. Confirmation means a matching record exists, **not**
+  that the supervisor started. A failed pending publication can leave a
+  reserved slot and no supervisor.
+- Under the supervisor lock persist the exclusive `claimed` entry, then Start,
+  before launching the workload. Persist subsequent event replacements with
+  the same barriers. A failure here need not reach the already detached
+  submitter. Neither an incomplete record nor an I/O error authorizes retry.
+
+These are ordering rules for authorization and acknowledgement, not snapshot
+isolation for observers. History and monitors can see a whole replacement
+before the directory sync completes. Inputs, artifacts, output bytes, result
+manifests, cancellation requests and inventory snapshots are outside the
+control-record guarantee. No physical power-loss proof, recovery from media
+failure, protection against lying storage, or exactly-once external effects.
+Treat storage errors as requiring investigation, not evidence of nonexecution.

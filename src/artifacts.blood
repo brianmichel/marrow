@@ -131,7 +131,7 @@ priv fn materialize(root: str, dir: str, program: str, work: Workspace)
     for file in work.inputs {
         write_new("$dir/work/${file.name}", read_object(root, file)?, program == "./${file.name}")?
     }
-    std.sys.Fs.write_atomic("$dir/workspace.json", std.json.encode(work))?
+    persist("$dir/workspace.json", std.json.encode(work))?
 }
 
 priv fn collect(root: str, dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {

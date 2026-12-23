@@ -18,6 +18,9 @@ priv fn binding(root: str, path: str) -> Binding needs { std.sys.Fs } fails { st
         fail std.sys.io(.Invalid, path)
     }
     receipt(root, saved.id)?
+    sync_path(root)?
+    sync_record("$root/placements/${saved.id}.json")?
+    sync_record(path)?
     saved
 }
 
@@ -40,13 +43,17 @@ priv fn confirms(id: str, dispatch: str, reply: FleetReply) -> bool {
 priv fn reconcile(root: str, id: str)
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let entry = receipt(root, id)?
-    if !entry.acknowledged {
+    let path = "$root/placements/$id.json"
+    sync_path(root)?
+    if entry.acknowledged {
+        sync_record(path)?
+    } else {
         let .Some(member) = entry.plan.selected else { fail std.sys.io(.Invalid, id) }
         if entry.version != 2 { fail std.sys.io(.Invalid, "legacy receipt has no dispatch tag") }
         let reply = exchange(member.target, FleetRequest { version: 2, op: "confirm", identity: member.identity.clone(), id: id.clone() })?
         if !confirms(id, entry.dispatch, reply) { fail std.sys.io(.Denied, "unconfirmed $id: dispatch mismatch") }
         entry.acknowledged = true
-        std.sys.Fs.write_atomic("$root/placements/$id.json", std.json.encode(entry))?
+        persist(path, std.json.encode(entry))?
     }
     std.sys.Stdio.write_out("$id\n")?
 }

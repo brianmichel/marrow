@@ -1,0 +1,32 @@
+namespace marrow
+
+priv layer RejectSync(directory: bool): std.sys.Fs needs { std.sys.Fs } {
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
+        assert how is .Stable
+        if (std.sys.Fs.stat_fd(fd)?.kind == .Dir) == directory {
+            fail std.sys.io_of(if directory { std.os.ENOTSUP } else { std.os.ENOSPC }, "")
+        }
+        std.sys.Fs.sync(fd, how)?
+    }
+    ..
+}
+
+test "persist fails closed on either side of rename and recovery retries the directory barrier" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let path = tmp.join("control")?
+        persist(path, "previous")?
+        for directory in [false, true] {
+            provide { RejectSync(directory) } {
+                let write = try persist(path, "replacement")
+                assert write.is_err()
+                let recover = try sync_record(path)
+                assert recover.is_err()
+            }
+            assert std.sys.Fs.read_text(path)? == if directory { "replacement" } else { "previous" }
+            assert std.sys.Fs.list(tmp.path())?.len() == 1
+        }
+        sync_record(path)?
+    }
+}

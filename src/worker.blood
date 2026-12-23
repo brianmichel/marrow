@@ -37,13 +37,11 @@ priv fn random_tag() -> str needs { std.sys.Random } fails { std.sys.IoError } {
 
 priv fn node_identity(root: str) -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
     let path = "$root/node-id-v1"
-    if !std.sys.Fs.exists(path)? {
-        std.sys.Fs.with_lock("$root/node-id.lock", .Exclusive) {
-            if !std.sys.Fs.exists(path)? {
-                std.sys.Fs.write_atomic(path, random_tag()?)?
-            }
-        }?
-    }
+    sync_path("$root/..")?
+    std.sys.Fs.with_lock("$root/node-id.lock", .Exclusive) {
+        if std.sys.Fs.exists(path)? { sync_record(path)? }
+        else { persist(path, random_tag()?)? }
+    }?
     let value = std.sys.Fs.read_text(path) catch {
         std.Malformed {} => fail std.sys.io(.Invalid, path),
         _ => ?,
@@ -137,6 +135,9 @@ priv fn worker(root: str, req: FleetRequest, cpus: u64) -> FleetReply
         let dir = "$root/${req.id}"
         load_record(dir)?
         let tag = read_json<str>("$dir/dispatch.json")?
+        sync_path(root)?
+        sync_path("$dir/dispatch.json")?
+        sync_record("$dir/attempt.json")?
         return FleetReply { id: req.id.clone(), dispatch: move tag }
     }
     if req.op == "fetch" {

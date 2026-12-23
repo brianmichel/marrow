@@ -103,6 +103,6 @@ priv fn edit_members(root: str, args: Vec<str>)
         if !found { fail std.sys.io(.NotFound, alias) }
         state.members = move members
     }
-    std.sys.Fs.write_atomic("$root/fleet.json", std.json.encode(state))?
+    persist("$root/fleet.json", std.json.encode(state))?
     std.sys.Stdio.write_out("$verb: $alias\n")?
 }

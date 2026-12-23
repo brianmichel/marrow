@@ -25,7 +25,8 @@ to settle Cancelled. On launch error report Failed with exit code 127.
 Replace the short ordered event list atomically on each change. Readers replay
 it using the pure attempt machine. A CLI disconnect cannot change the attempt.
 A supervisor crash or power loss can leave an incomplete record; never
-automatically relaunch based on silence. No fsync or crash recovery guarantee.
+automatically relaunch based on silence. Follow the [persistence barriers](persistence.md)
+before granting launch authority; there is no automatic crash recovery.
 
 ## Supervisor loss
 

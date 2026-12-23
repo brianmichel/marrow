@@ -62,8 +62,9 @@ send start during reconciliation. Silence, a missing record, a legacy receipt
 without a tag, a mismatch or a changed node cannot confirm or revoke work.
 Acknowledgement means a worker record exists, not that the process finished.
 
-Scope: intact private controller and target filesystems with atomic replacement,
-not power-loss durability, malicious targets or replicated controllers. Never
+Use the [persistence barriers](persistence.md) for admission, dispatch and recovery.
+Scope: intact private controller and target filesystems, not physical power-loss
+proof, malicious targets or replicated controllers. Never
 remove bindings to reclaim space or infer it is safe to retry from silence.
 
 ## Data transfer

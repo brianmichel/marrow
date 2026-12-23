@@ -146,6 +146,7 @@ priv fn cli(args: Vec<str>, direct: bool = false) -> u8
     }
     let root = root_dir()?
     if verb == "lookup" && args.len() == 2 {
+        sync_path("$root/..")?
         let saved = binding(root, binding_path(root, args[1])?)?
         std.sys.Stdio.write_out("${saved.id}\n")?
         return 0
