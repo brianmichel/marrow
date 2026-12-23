@@ -329,6 +329,7 @@ def main():
     suffix = secrets.token_hex(4)
     if options.build:
         build(suffix, options.release_compiler)
+        print(run('python3', ROOT / 'tests/cpu.py', timeout=150).decode().strip())
     for binary in (BIN, ROOT / '.tools/marrow-linux-arm64', ROOT / '.tools/marrow-linux-x64'):
         if not binary.is_file():
             raise SystemExit('Missing binary. Use python3 tests/fleet.py --build first.')

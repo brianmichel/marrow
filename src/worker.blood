@@ -94,16 +94,9 @@ priv fn capacity(root: str, args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } 
     std.sys.Stdio.write_out(if value == 0 { "auto\n" } else { "$value\n" })?
 }
 
-priv fn available_cpus(logical: u64, cpu_max: str) -> u64 {
-    let (quota, period) = std.sys.parse_cgroup_cpu_max(cpu_max)
-    if quota == 0 { return logical }
-    std.num.min(logical, std.num.max(1, quota / period))
-}
-
 priv fn inspect_node(root: str, identity: str, req: FleetRequest, cpus: u64) -> Offer
     needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     let info = host_info()
-    let quota = if std.os.target() == .Linux { std.sys.Fs.read_text("/sys/fs/cgroup/cpu.max") ?? "" } else { "" }
     let capabilities: Vec<str> = [if info.platform == "macOS" { "macos" } else { "linux" }, info.arch.clone()]
     let tools: Vec<str> = ["sh", "git", "python3", "node", "clang", "swift", "blood", "docker", "nvidia-smi"]
     for need in req.requirements {
@@ -127,8 +120,10 @@ priv fn inspect_node(root: str, identity: str, req: FleetRequest, cpus: u64) -> 
         executable = staged(program, req.workspace) ||
             ((!program.contains("/") || program.starts_with("/")) && std.sys.which(program, .AllowScripts) is .Some(_))
     }
+    let ceiling = worker_ceiling(root)?
+    let observed = if std.os.target() == .Linux { linux_cpus(cpus) ?? 1 } else { cpus }
     Offer { identity: identity.clone(), host: info.hostname.clone(), capabilities: move capabilities,
-        cpus: available_cpus(cpus, quota), ceiling: worker_ceiling(root)?, active: usage.active,
+        cpus: observed, ceiling, active: usage.active,
         storage: .Some(usage.storage), hits: move hits, executable }
 }
 

@@ -1,0 +1,90 @@
+namespace marrow
+
+priv const CPU_MOUNT: str = "53 48 0:23 / /sys/fs/cgroup rw shared:1 - cgroup2 none rw\n"
+
+priv fn cpu_fixture() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/proc/self")?
+    std.sys.write_text("/proc/self/mountinfo", CPU_MOUNT)?
+    std.sys.write_text("/proc/self/status", "Name:\tmarrow\nCpus_allowed_list:\t0-1,3,6-8\n")?
+    std.sys.write_text("/proc/self/cgroup", "0::/user.slice/user@500.service\n")?
+    std.sys.Fs.make_dir_all("$CGROUP_ROOT/user.slice/user@500.service")?
+}
+
+test "linux_cpus matches the tightest visible bound across root, parent, leaf, affinity and runtime" {
+    provide { std.sys.MemFs() } {
+        cpu_fixture()?
+        let files = ["$CGROUP_ROOT/cpu.max", "$CGROUP_ROOT/user.slice/cpu.max", "$CGROUP_ROOT/user.slice/user@500.service/cpu.max"]
+        let quotas = ["max 100000\n", "50000 100000\n", "299999 100000\n", "600000 200000\n"]
+        let limits: Vec<u64> = [6, 1, 2, 3]
+        for a in 0..4 {
+            std.sys.write_text(files[0], quotas[a])?
+            for b in 0..4 {
+                std.sys.write_text(files[1], quotas[b])?
+                for c in 0..4 {
+                    std.sys.write_text(files[2], quotas[c])?
+                    for logical in [1u64, 2u64, 8u64] {
+                        let expected = logical
+                        for limit in [limits[a], limits[b], limits[c]] { if limit < expected { expected = limit } }
+                        assert linux_cpus(logical)? == expected
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "linux_cpus distinguishes absent global and disabled child quotas from missing evidence" {
+    provide { std.sys.MemFs() } {
+        cpu_fixture()?
+        std.sys.write_text("$CGROUP_ROOT/user.slice/cpu.max", "400000 100000\n")?
+        let leaf = "$CGROUP_ROOT/user.slice/user@500.service"
+        assert (linux_cpus(8) ?? 1) == 1
+        for invalid in ["cpu memory\n", "cpu\tmemory\n", "cpu\nmemory\n", "cpu"] {
+            std.sys.write_text("$leaf/cgroup.controllers", invalid)?
+            assert (linux_cpus(8) ?? 1) == 1
+        }
+        for disabled in ["", "cpuset memory\n"] {
+            std.sys.write_text("$leaf/cgroup.controllers", disabled)?
+            assert linux_cpus(8)? == 4
+        }
+        std.sys.Fs.symlink("$CGROUP_ROOT/user.slice/cpu.max", "$leaf/cpu.max")?
+        assert (linux_cpus(8) ?? 1) == 1
+        std.sys.Fs.symlink("$CGROUP_ROOT/user.slice", "$CGROUP_ROOT/link")?
+        std.sys.write_text("/proc/self/cgroup", "0::/link\n")?
+        assert linux_cpus(8)? == 1
+        std.sys.write_text("/proc/self/cgroup", "0::/\n")?
+        assert linux_cpus(8)? == 6
+        std.sys.write_text("$CGROUP_ROOT/cpu.max", "200000 100000\n")?
+        assert linux_cpus(8)? == 2
+    }
+}
+
+test "linux_cpus uses one CPU for unsupported mounts, unsafe membership and malformed kernel data" {
+    provide { std.sys.MemFs() } {
+        cpu_fixture()?
+        std.sys.write_text("$CGROUP_ROOT/cpu.max", "max 100000\n")?
+        for membership in ["2:cpu:/\n", "0::/\n2:cpu:/\n", "0::/\n0::/\n", "0::relative\n", "0::/../\n",
+            "0::/./user.slice\n", "0:://\n", "0::/ (deleted)\n", "0::/\x00\n", "0::/", std.text.repeat("x", 4097)] {
+            std.sys.write_text("/proc/self/cgroup", membership)?
+            assert (linux_cpus(8) ?? 1) == 1
+        }
+        std.sys.write_text("/proc/self/cgroup", "0::/\n")?
+        for mount in ["bad\n", "1 2 0:3 / /else rw - cgroup2 none rw\n", "1 2 0:3 / /sys/fs/cgroup rw - cgroup cpu rw\n",
+            "1 2 0:3 /host /sys/fs/cgroup rw - cgroup2 none rw\n", "$CPU_MOUNT$CPU_MOUNT",
+            "${CPU_MOUNT}1 2 0:3 / /sys/fs/cgroup/cpu.max rw - tmpfs none rw\n"] {
+            std.sys.write_text("/proc/self/mountinfo", mount)?
+            assert linux_cpus(8)? == 1
+        }
+        std.sys.write_text("/proc/self/mountinfo", CPU_MOUNT)?
+        for list in ["", "3-1", "0-3,2", "0,0", "0-3,", "+1-2", "0-1-2", "0-18446744073709551615", "0-7\nCpus_allowed_list:\t0-3"] {
+            std.sys.write_text("/proc/self/status", "Cpus_allowed_list:\t$list\n")?
+            assert linux_cpus(8)? == 1
+        }
+        std.sys.write_text("/proc/self/status", "Cpus_allowed_list:\t0-7\n")?
+        assert linux_cpus(8)? == 8
+        for quota in ["max", "max 0", "0 100000", "300000", "300000 0", "junk", "200000 100000 extra", "18446744073709551616 100000"] {
+            std.sys.write_text("$CGROUP_ROOT/cpu.max", "$quota\n")?
+            assert linux_cpus(8)? == 1
+        }
+    }
+}

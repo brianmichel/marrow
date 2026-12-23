@@ -41,7 +41,7 @@ wire or persisted data format.
 `marrow capacity` reads this worker home's policy; `capacity N` (1–1048576)
 sets a ceiling and `capacity auto` restores CPU-based admission. Only the
 local CLI edits it, not `join`, `on`, or a fleet request. The worker reports
-`offer.cpus` (including the existing cgroup quota adjustment) and
+`offer.cpus` (the [observed CPU budget](#observed-cpu-budget)) and
 `offer.ceiling` separately. Zero means automatic. The candidate's `slots` is
 the minimum of CPUs, a nonzero ceiling and a nonzero controller `--slots`.
 The controller can restrict its own placements, never increase worker capacity.
@@ -65,6 +65,34 @@ ignore a ceiling, even if downgraded between probe and start. Upgrade workers
 first; never run an old writer against configured state. A v3 start uses the
 v2 dispatch tag and receipt format. Legacy controllers may plan against CPUs
 alone but cannot exceed a new worker's ceiling.
+
+## Observed CPU budget
+
+Use Blood's process CPU count on macOS. On Linux this count normally reflects
+initial affinity but may be cached or fall back to online CPUs. Under the
+admission lock, for **each** probe and managed start, cap it by both the
+current `/proc/self/status` `Cpus_allowed_list` count and every visible
+cgroup v2 `cpu.max` from the mount root through the worker's own group.
+`max` imposes no cap. For each finite quota take whole CPUs (quota divided
+by period, rounded down), with a minimum of one slot for fractional nodes.
+Never change CPU reporting based on load, worker ceiling or controller cap.
+No wire or record change; older decisions keep the original observation.
+
+Support a single unified `/proc/self/cgroup` membership and the conventional
+`/sys/fs/cgroup` cgroup2 mount rooted at `/` according to `/proc/self/mountinfo`.
+Do not open mount paths from that file. Reject overmounts within the tree,
+relative or dot components, control or space characters, symlinks and paths
+deeper than 64 components. The global root may lack `cpu.max`; below it,
+accept absence only where `cgroup.controllers` does not advertise CPU.
+Use **one CPU**, not the host count, on unsupported layouts (including v1
+or hybrid), malformed or unreadable evidence, or observed membership change.
+
+Assume genuine kernel files, stable mounts and matching writers. A cgroup
+namespace can hide ancestors. Reads are bounded point samples, not atomic
+with migration, policy edits or launch. A reduction visible at admission
+can refuse a stale start, never revokes accepted work and never triggers a
+retry. This does not measure contention, enforce CPU consumption or provide
+isolation. Different workers sharing a home may have different limits.
 
 ## Attempt storage admission
 

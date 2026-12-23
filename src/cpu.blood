@@ -1,0 +1,101 @@
+namespace marrow
+
+priv const CGROUP_ROOT: str = "/sys/fs/cgroup"
+
+// Kernel pseudo-files don't report a useful length. Read to EOF with a bound.
+priv fn cpu_evidence(path: str, limit: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    if std.sys.Fs.stat_fd(fd)?.kind != .File { fail std.sys.io(.Invalid, path) }
+    let buf = std.bytes.Bytes.new()
+    while std.sys.Fs.read_some_max(fd, mut buf, limit + 1 - buf.len())? != 0 {
+        if buf.len() > limit { fail std.sys.io(.Invalid, path) }
+    }
+    let text = buf.into_str()?
+    // A group with no delegated controllers has a zero-byte cgroup.controllers.
+    if !text.is_empty() && !text.ends_with("\n") { fail std.sys.io(.Invalid, path) }
+    text
+}
+
+// Kernel lists are sorted, disjoint singletons and inclusive ranges.
+priv fn affinity_count(status: str) -> u64 {
+    let count: u64 = 0
+    let next: u64 = 0
+    for line in status.lines() {
+        if !line.starts_with("Cpus_allowed_list:") { continue }
+        let fields = line.split_whitespace()
+        if count != 0 || fields.len() != 2 || fields[0] != "Cpus_allowed_list:" { return 1 }
+        for item in fields[1].split(",") {
+            let pair = item.split("-")
+            if pair.len() > 2 || item.contains("+") { return 1 }
+            let first = std.num.parse_u64(pair[0]) ?? MAX_SLOTS
+            let last = if pair.len() == 1 { first } else { std.num.parse_u64(pair[1]) ?? MAX_SLOTS }
+            if first < next || last < first || last >= MAX_SLOTS { return 1 }
+            count += last - first + 1
+            next = last + 1
+        }
+    }
+    std.num.max(1, count)
+}
+
+priv fn unified_mount(mountinfo: str) -> bool {
+    let found = false
+    for line in mountinfo.lines() {
+        let fields = line.split(" ")
+        let n = fields.len()
+        if n < 10 || fields[n - 4] != "-" { return false }
+        if fields[4].starts_with("$CGROUP_ROOT/") { return false }
+        if fields[4] == CGROUP_ROOT {
+            if found || fields[3] != "/" || fields[n - 3] != "cgroup2" { return false }
+            found = true
+        }
+    }
+    found
+}
+
+priv fn available_cpus(logical: u64, cpu_max: str) -> u64 {
+    // The standard parser also returns unlimited on malformed input. Require
+    // a round trip to the kernel's two-field representation before trusting it.
+    let (quota, period) = std.sys.parse_cgroup_cpu_max(cpu_max)
+    if cpu_max == "max $period\n" { return logical }
+    if quota == 0 || cpu_max != "$quota $period\n" { return 1 }
+    std.num.min(logical, std.num.max(1, quota / period))
+}
+
+priv fn group_cpus(dir: str, logical: u64) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if std.sys.Fs.stat(dir)?.kind != .Dir { return 1 }
+    if std.sys.Fs.exists("$dir/cpu.max")? {
+        return available_cpus(logical, cpu_evidence("$dir/cpu.max", 64)?)
+    }
+    // The global root has no cpu.max. Children need the controller enabled
+    // by their parent before they can impose another limit.
+    if dir != CGROUP_ROOT {
+        let lines = cpu_evidence("$dir/cgroup.controllers", 4096)?.lines()
+        if lines.is_empty() { return logical }
+        if lines.len() != 1 { return 1 }
+        for name in lines[0].split(" ") {
+            if name == "cpu" || !portable(name) { return 1 }
+        }
+    }
+    logical
+}
+
+priv fn linux_cpus(logical: u64) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let membership = cpu_evidence("/proc/self/cgroup", 4096)?
+    if !membership.starts_with("0::/") || !unified_mount(cpu_evidence("/proc/self/mountinfo", 262144)?) { return 1 }
+    let dir = CGROUP_ROOT
+    let cpus = group_cpus(dir, logical)?
+    if membership != "0::/\n" {
+        let parts = membership[4..membership.len()-1].clone().split("/")
+        if parts.len() > 64 { return 1 }
+        for part in parts {
+            if cpus == 1 { return 1 }
+            if part.is_empty() || part == "." || part == ".." || part.len() > 255 { return 1 }
+            for c in part.chars() { if c <= 32 || c >= 127 { return 1 } }
+            dir = "$dir/$part"
+            cpus = group_cpus(dir, cpus)?
+        }
+    }
+    if membership != cpu_evidence("/proc/self/cgroup", 4096)? { return 1 }
+    std.num.min(cpus, affinity_count(cpu_evidence("/proc/self/status", 65536)?))
+}

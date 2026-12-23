@@ -64,7 +64,10 @@ reverses those priorities. Ties go to the first alias alphabetically.
 On the worker, run `marrow capacity 2` to cap managed work at two slots in
 that `MARROW_HOME`, across all controllers. `marrow capacity` shows the
 setting; `marrow capacity auto` restores the CPU-based default. `join --slots`
-can only lower the number available to one controller. Lowering capacity
+can only lower the number available to one controller. On Linux, `offer.cpus`
+reflects worker affinity and the tightest visible cgroup v2 quota, rounded
+down to at least one CPU. [Unsupported or unreadable layouts](docs/specifications/fleet.md#observed-cpu-budget)
+fall back to one. The worker checks again at admission. Lowering capacity
 never stops accepted work. Explicit `run` and `demo` still count toward load
 and can bypass the slot limit, **not** the [storage check](#storage-limits).
 Upgrade workers before controllers.

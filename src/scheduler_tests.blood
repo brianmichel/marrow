@@ -61,13 +61,6 @@ test "three probe replies: completion order never promotes a failure or breaks a
     }
 }
 
-test "cgroup v2 quota caps discovered capacity without eliminating fractional nodes" {
-    assert available_cpus(3, "200000 100000\n") == 2
-    assert available_cpus(4, "50000 100000") == 1
-    assert available_cpus(4, "max 100000") == 4
-    assert available_cpus(2, "800000 100000") == 2
-}
-
 test "workspace names and content must agree before publication" {
     let file = Artifact { name: "hello", size: 3, digest: fingerprint("abc") }
     assert file.digest == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
@@ -155,6 +148,7 @@ test "one member and one slot: losing membership or connectivity never frees wor
 
 @derive(Copy, Eq, Hash)
 priv struct WorkerState {
+    priv cpus: u64,
     priv ceiling: u64,
     priv active: u64,
     priv pending_a: bool,
@@ -163,7 +157,7 @@ priv struct WorkerState {
 }
 
 @derive(Copy, Eq)
-priv enum WorkerEvent { ProbeA, ProbeB, AdmitA, AdmitB, Auto, One, Two, Manual, Finish }
+priv enum WorkerEvent { ProbeA, ProbeB, AdmitA, AdmitB, Auto, One, Two, Throttle, Restore, Manual, Finish }
 
 @derive(Copy)
 priv struct WorkerModel {}
@@ -173,17 +167,19 @@ impl verify.Named<WorkerEvent> for WorkerModel {
         match (event) {
             .ProbeA => "probe A", .ProbeB => "probe B", .AdmitA => "admit A", .AdmitB => "admit B",
             .Auto => "auto", .One => "one slot", .Two => "two slots", .Manual => "run", .Finish => "finish",
+            .Throttle => "reduce CPU quota", .Restore => "restore CPU quota",
         }
     }
 }
 
 impl verify.Model<WorkerState, WorkerEvent> for WorkerModel {
     fn init(_m: Self, mut out: Vec<WorkerState>) {
-        out.push(.{ ceiling: 0, active: 0, pending_a: false, pending_b: false, violation: false })
+        out.push(.{ cpus: 2, ceiling: 0, active: 0, pending_a: false, pending_b: false, violation: false })
     }
     fn actions(_m: Self, _s: WorkerState, mut out: Vec<WorkerEvent>) {
         out.push(.ProbeA); out.push(.ProbeB); out.push(.AdmitA); out.push(.AdmitB)
         out.push(.Auto); out.push(.One); out.push(.Two); out.push(.Manual); out.push(.Finish)
+        out.push(.Throttle); out.push(.Restore)
     }
     fn step(_m: Self, s: WorkerState, event: WorkerEvent) -> Option<WorkerState> {
         let next = s
@@ -191,15 +187,17 @@ impl verify.Model<WorkerState, WorkerEvent> for WorkerModel {
             .Auto => { next.ceiling = 0 },
             .One => { next.ceiling = 1 },
             .Two => { next.ceiling = 2 },
+            .Throttle => { next.cpus = 1 },
+            .Restore => { next.cpus = 2 },
             .Manual => { if s.active < 3 { next.active += 1 } },
             .Finish => { if s.active > 0 { next.active -= 1 } },
             _ => {
                 let a = event == .ProbeA || event == .AdmitA
                 let member = Member { alias: "controller", target: "local", identity: "worker", limit: if a { 1 } else { 4 } }
-                let offer = Offer { identity: "worker", host: "lab", cpus: 2, ceiling: s.ceiling, active: s.active, capabilities: [], executable: true }
+                let offer = Offer { identity: "worker", host: "lab", cpus: s.cpus, ceiling: s.ceiling, active: s.active, capabilities: [], executable: true }
                 let check = evaluate(member, offer, [], Workspace {})
                 let eligible = check.reason == "eligible"
-                let expected: u64 = if a || s.ceiling == 1 { 1 } else { 2 }
+                let expected: u64 = if a || s.ceiling == 1 || s.cpus == 1 { 1 } else { 2 }
                 next.violation = check.slots != expected || eligible != (s.active < expected)
                 if event == .ProbeA { next.pending_a = eligible }
                 else if event == .ProbeB { next.pending_b = eligible }
@@ -220,9 +218,9 @@ impl verify.Model<WorkerState, WorkerEvent> for WorkerModel {
     }
 }
 
-test "two controllers: stale probes cannot grant work after another admission or a lower ceiling" {
+test "two controllers: stale probes cannot grant work after another admission, ceiling or quota cut" {
     let spec = verify.spec<WorkerModel, WorkerState, WorkerEvent>(WorkerModel {})
     let graph = spec.explore(.{ name: "worker capacity" })
-    assert graph.states_len() == 48
-    assert graph.generated_edges() == 432
+    assert graph.states_len() == 96
+    assert graph.generated_edges() == 1056
 }

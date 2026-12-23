@@ -8,7 +8,7 @@ protocol or runtime require rerunning relevant checks.
 | Gate | Evidence so far | Still required |
 | --- | --- | --- |
 | Dispatch and recovery | [Fleet run](evidence/fleet.md), [submission faults](../tests/submissions.py), [handoff model](../src/target_tests.blood), [startup and supervisor loss](#read-only-diagnosis), [dispatch sync cuts](#dispatch-sync-cuts), [offline controller restore](#offline-controller-restore), [contended recovery](evidence/soak.md), [explicit pre-claim cancellation](#pre-claim-cancellation), [staged Start cancellation](#staged-start-cancellation) | Bare claims and ambiguous startup, recovery after Start, hung supervisors, power-loss ordering, complete worker backup and fenced recovery, safe operator reconciliation |
-| Placement and capacity | [Bounded scheduler](../src/scheduler_tests.blood), [worker ceilings and stale probes](#worker-admission), [64 one-slot rounds per platform](evidence/soak.md) | Resource pressure, changing CPU quotas, longer runs and larger fleets |
+| Placement and capacity | [Bounded scheduler](../src/scheduler_tests.blood), [worker ceilings and stale probes](#worker-admission), [nested CPU quotas and affinity](#linux-cpu-discovery), [64 one-slot rounds per platform](evidence/soak.md) | Resource pressure, changing limits during execution, longer runs and larger fleets |
 | Replicated control | [Authority boundary](adr/0002-fleet-authority.md), [fixed-quorum core and models](#replicated-control-models) | Verify configuration changes and broader message schedules; implement and test durable state, snapshot installation and target fencing before HA claims |
 | Execution and storage | [Verified transfer](specifications/fleet.md), [bounded logs and objects](#bounded-logs-and-objects), [attempt storage admission](#attempt-storage-admission), [dispatch faults](#dispatch-sync-cuts) | Isolation, native free-space checks, enforced workspace limits, retention that preserves live attempts and submission bindings, real volume exhaustion and recovery |
 | Identity and delegation | Pinned node and dispatch IDs, loopback access controls, [bounded lab transport](#control-exchanges) | Reviewed post-quantum authentication and transport, enrollment, revocation and least-authority agent grants; never substitute random tags for authentication |
@@ -78,6 +78,43 @@ access. Its output identifies the exact binaries tested. Use disposable state;
 never corrupt, stop or replace an operator's nodes to exercise a failure path.
 Do not report skipped gates as passing. Record the platform, workload, failure
 injection, expected result, observed result and remaining limits for each drill.
+
+## Linux CPU discovery
+
+2026-12-23, Blood 0.0.19. [Policy and limits](specifications/fleet.md#observed-cpu-budget).
+The minimum checks passed, including `python3 -u tests/fleet.py --build`
+(194.9 s), 40 native tests each on macOS 27.2.1 ARM64 and Ubuntu 24.04
+ARM64. Linux x86-64 was **translated**.
+
+- `blood show std.os.cpu_count std.rt.cpu_count std.rt.affinity_cpus` showed
+  a cached process count using affinity or online CPUs. Before the change,
+  ARM64 `taskset` masks `2` and `1,3` yielded one and two CPUs, but a one-CPU
+  group under a four-CPU root still reported four. Narrowing affinity on a
+  worker already waiting to admit a second task allowed that start. On Mac,
+  three new probes reported 18 CPUs (`sysctl hw.logicalcpu`) even with a
+  worker ceiling of one and controller limit of two.
+- [In-memory kernel fixtures](../src/cpu_tests.blood) checked 192 combinations:
+  four quotas at each of three levels, six allowed CPUs and three runtime
+  counts. Missing controller evidence, symlinks, malformed lists and quotas,
+  unsafe membership, hybrid and overmounted trees fell back to one. The
+  [two-controller model](../src/scheduler_tests.blood) now includes quota
+  cuts and restoration (one or two CPUs, 96 states, 1,056 transitions).
+- [Disposable CLI drill](../tests/cpu.py), once in the fleet build and three
+  additional runs per Linux architecture: a new four-CPU Apple Container
+  with `/team/worker` reported four with delegation off, three under a 3.5-CPU
+  parent with and without leaf delegation, two and one with sparse and single
+  affinity, then two with a 400000/200000 leaf. The first implementation
+  misread a real zero-byte `cgroup.controllers` as damaged; the fixture and
+  drill now retain this case. With one sleep active and a second slot offered,
+  reduced worker affinity to one and then, on a separate v3 start, lowered
+  the parent quota to half a CPU while each worker waited on admission.
+  Both returned `full` without reserving an ID. The original receipt remained
+  unchanged. Restoring the parent allowed a fresh start. A cgroup name with
+  a space yielded the documented one-CPU fallback.
+
+One observation per offer or admission, not continuous enforcement. No
+coverage for hidden ancestors, arbitrary mount mappings, hostile mounts,
+sustained CPU pressure or native x86-64. Production remains on hold.
 
 ## Attempt storage admission
 
