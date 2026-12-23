@@ -15,6 +15,27 @@ lookup. A changed identity fails closed. Nodes are probed on demand; silence is
 unavailability, not removal. A snapshot is evidence of a past observation,
 not a heartbeat or a reservation. The UI may read saved observations only.
 
+## Concurrent inventory
+
+Under the same controller lock, `nodes`, `plan` and a fresh `schedule` may
+probe up to eight roster entries concurrently. This is a per-refresh bound,
+including any SSH algorithm query, not a global quota across controllers.
+Use one independent exchange per member; start its transport budget when
+served, not while waiting for a permit. Keep the existing per-exchange limits.
+A timeout, invalid reply or resource error yields `unavailable` for that
+member only. Do not retry, reuse a saved offer or stop at the first success.
+Wait for all probes, preserving roster order in snapshots and decisions,
+then score the same way regardless of completion order. An empty roster
+produces an empty snapshot and no winner.
+
+Assume trusted transports that can be invoked independently. Replies can
+arrive in any order; load can change during or after a refresh. No atomic
+cross-node snapshot, overall latency bound or promised degree of parallelism.
+A controller interruption may leave probe side effects such as identity
+creation, never permission to start. Only observation overlaps: join, staging,
+binding, start, worker admission and recovery rules are unchanged. No new
+wire or persisted data format.
+
 ## Worker-owned admission
 
 `marrow capacity` reads this worker home's policy; `capacity N` (1–1048576)

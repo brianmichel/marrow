@@ -33,6 +33,34 @@ test "two nodes: all 200 eligibility and ordering cases agree with an independen
     }
 }
 
+test "three probe replies: completion order never promotes a failure or breaks a tie" {
+    let orders: Vec<Vec<u64>> = [[0,1,2], [0,2,1], [1,0,2], [1,2,0], [2,0,1], [2,1,0]]
+    // Unavailable, changed identity, idle cold, busy warm.
+    let cases: Vec<u64> = [0, 2, 6, 9]
+    let policies: Vec<str> = ["locality", "spread"]
+    for policy in policies {
+        let first: u64 = if policy == "locality" { 9 } else { 6 }
+        for i in cases {
+            for j in cases {
+                for k in cases {
+                    let rows = [sample_candidate("a", i), sample_candidate("b", j), sample_candidate("c", k)]
+                    let outcomes = [i, j, k]
+                    let winner: Option<Member> = .None
+                    for index in 0..3 {
+                        if outcomes[index] < 6 { continue }
+                        if winner is .None || outcomes[index] == first { winner = .Some(rows[index].member.clone()) }
+                        if outcomes[index] == first { break }
+                    }
+                    for order in orders {
+                        let replies: Vec<Candidate> = [rows[order[0]].clone(), rows[order[1]].clone(), rows[order[2]].clone()]
+                        assert choose(replies, policy) == winner
+                    }
+                }
+            }
+        }
+    }
+}
+
 test "cgroup v2 quota caps discovered capacity without eliminating fractional nodes" {
     assert available_cpus(3, "200000 100000\n") == 2
     assert available_cpus(4, "50000 100000") == 1

@@ -9,7 +9,7 @@ import time
 
 
 SHIM = r'''#!/usr/bin/env python3
-import json, os, pathlib, subprocess, sys, time
+import atexit, json, os, pathlib, subprocess, sys, time
 mode = os.environ['MODE']
 home = pathlib.Path(os.environ['MARROW_HOME'])
 if sys.argv[1:] == ['-Q', 'kex']:
@@ -31,6 +31,19 @@ if mode == 'error':
     sys.stderr.buffer.write(b'private-fixture' * 65536)
     sys.exit(1)
 remote = dict(os.environ, MARROW_HOME=str(home / 'remote'))
+if mode.startswith('fleet-'):
+    alias = sys.argv[-2]
+    remote['MARROW_HOME'] = str(home / alias)
+    def trace(event):
+        with (home / 'events').open('a') as f: print(event, alias, file=f)
+    if mode == 'fleet-down': sys.exit(255)
+    if mode == 'fleet-mixed' and req.get('op') == 'probe':
+        trace('begin')
+        atexit.register(trace, 'end')
+        time.sleep(0.35 if alias == 'n04' else 0.08)
+        if alias == 'n00': sys.exit(255)
+        mode = {'n01': 'utf8', 'n02': 'hit'}.get(alias, mode)
+    if req.get('op') == 'start': trace('start')
 p = subprocess.run([os.environ['BIN'], sys.argv[-1].split()[-1]], input=body, env=remote, stdout=subprocess.PIPE)
 if p.returncode or 'op' not in req:
     sys.stdout.buffer.write(p.stdout)
@@ -122,6 +135,41 @@ def check(binary, home):
     assert b'invalid_receipt' in cli('doctor', task, '--json')
     assert calls.read_bytes() == before
     print('PIN malformed acknowledgement unconfirmed, unknown issue withheld, missing identity never routed')
+
+    # A slow winner and independent failures in a roster larger than the probe limit.
+    fleet = home / 'inventory'
+    env['MARROW_HOME'] = str(fleet)
+    assert json.loads(cli('nodes', '--json'))['nodes'] == []
+    assert json.loads(cli('plan', '--', 'true', code=1))['selected'] is None
+    aliases = [f'n{i:02}' for i in range(12)]
+    for alias in aliases:
+        cli('join', alias, 'ssh:' + alias, mode='fleet-good')
+    cli('drain', 'n03')
+    task = cli('schedule', '--', 'true', mode='fleet-mixed').decode()
+    cli('attach', task, mode='fleet-good')
+    events = (fleet / 'events').read_text().splitlines()
+    assert events.pop() == 'start n04', events
+    active, seen, peak = set(), set(), 0
+    for line in events:
+        event, alias = line.split()
+        if event == 'begin':
+            assert alias not in seen
+            seen.add(alias)
+            active.add(alias)
+            peak = max(peak, len(active))
+        else:
+            assert event == 'end'
+            active.remove(alias)
+    assert not active and seen == set(aliases) and 2 <= peak <= 8, events
+    plan = json.loads(cli('explain', task))['plan']
+    assert plan['selected']['alias'] == 'n04'
+    assert plan['candidates'] == json.loads((fleet / 'inventory.json').read_bytes())['nodes']
+    assert [row['member']['alias'] for row in plan['candidates']] == aliases
+    assert [row['reason'] for row in plan['candidates']] == ['unavailable'] * 3 + ['drained'] + ['eligible'] * 8
+    down = json.loads(cli('schedule', '--', 'true', mode='fleet-down', code=1))
+    assert down['selected'] is None and [row['reason'] for row in down['candidates']] == ['unavailable'] * 12
+    assert len(cli('placements').splitlines()) == 1
+    print(f'INVENTORY empty, 12 probes (peak {peak}), ordered evidence, one start, no stale fallback')
 
 
 if __name__ == '__main__':

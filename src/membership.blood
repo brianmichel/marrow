@@ -64,9 +64,14 @@ priv fn observe_member(member: Member, request: FleetRequest) -> Candidate needs
 }
 
 priv fn inventory(root: str, state: Roster, request: FleetRequest) -> Inventory
-    needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    let nodes: Vec<Candidate> = []
-    for member in state.members { nodes.push(observe_member(member, request)) }
+    needs { std.tasks.Tasks, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    // Bound open transports independently of CPU count. Results stay in roster order.
+    let probes = std.sync.Semaphore.new(8)
+    let nodes = std.tasks.par_map_dynamic(state.members, 1) { member =>
+        probes.acquire(1)
+        defer probes.release(1)
+        observe_member(member, request)
+    }
     let result = Inventory { observed_ms: std.sys.Clock.wall().ns / 1000000, nodes: move nodes }
     std.sys.Fs.write_atomic("$root/inventory.json", std.json.encode(result))?
     result
@@ -87,7 +92,7 @@ priv fn show_nodes(inv: Inventory, json: bool) needs { std.sys.Stdio } fails { s
 }
 
 priv fn edit_members(root: str, args: Vec<str>)
-    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    needs { std.tasks.Tasks, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     let state = roster(root)?
     let verb = args[0]
     if verb == "nodes" {

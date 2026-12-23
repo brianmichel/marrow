@@ -13,7 +13,7 @@ protocol or runtime require rerunning relevant checks.
 | Execution and storage | [Verified transfer](specifications/fleet.md), [bounded logs and objects](#bounded-logs-and-objects), [dispatch faults](#dispatch-sync-cuts) | Isolation, aggregate history and workspace limits, retention that preserves live attempts and submission bindings, sustained volume exhaustion and recovery |
 | Identity and delegation | Pinned node and dispatch IDs, loopback access controls, [bounded lab transport](#control-exchanges) | Reviewed post-quantum authentication and transport, enrollment, revocation and least-authority agent grants; never substitute random tags for authentication |
 | Operations | Local CLI, [diagnosis](#read-only-diagnosis) and [dashboard](specifications/monitor.md) | Fleet health monitoring, clean upgrade/rollback and recovery drills |
-| Release and performance | Native Apple Silicon and Linux ARM64, translated Linux x86-64 | Native x86-64 evidence, reproducible build and provenance checks, sustained fault and load runs against [budgets](architecture.md) |
+| Release and performance | Native Apple Silicon and Linux ARM64, translated Linux x86-64, [bounded CLI and scheduling measurements](evidence/budgets.md) | Native x86-64 evidence, reproducible build and provenance checks, sustained fault and load runs against [budgets](architecture.md) |
 
 ## Minimum checkpoint checks
 
@@ -28,7 +28,7 @@ sh tests/smoke.sh ./marrow
 sh tests/supervision.sh ./marrow
 sh tests/ui.sh ./marrow
 python3 tests/submissions.py
-python3 tests/transport.py
+python3 tests/transport.py  # concurrency check requires at least two available CPUs
 python3 tests/doctor.py
 python3 tests/admission.py  # requires at least two available CPUs
 python3 tests/persistence.py
@@ -42,6 +42,29 @@ access. Its output identifies the exact binaries tested. Use disposable state;
 never corrupt, stop or replace an operator's nodes to exercise a failure path.
 Do not report skipped gates as passing. Record the platform, workload, failure
 injection, expected result, observed result and remaining limits for each drill.
+
+## Concurrent inventory
+
+2026-12-23, Blood 0.0.19: [protocol](specifications/fleet.md#concurrent-inventory),
+[workloads, budget gaps and p50/p95](evidence/budgets.md). Repeat with
+`python3 -u tests/budgets.py ./marrow`. For 64 isolated worker homes with
+eight delayed failures, median scheduling to acceptance fell from 1,349 to
+256 ms. Local planning still exceeds 1 ms even with no history.
+
+- `python3 -u tests/fleet.py --build` passed on Apple Silicon macOS 27.2.1,
+  Ubuntu 24.04 ARM64 and translated Linux x86-64. Both native platforms passed
+  20 Blood tests. The [ranking check](../src/scheduler_tests.blood) compared
+  three members, four outcomes each, both policies and all six reply orders
+  to a lexical reference choice (768 comparisons). It does not model threads.
+- The [SSH shim](../tests/transport.py) checked empty and all-offline rosters
+  and a mixed 12-member refresh. Peak overlapping probe handlers: eight on
+  Mac, two on the two-CPU Linux builder. An exit 255, invalid UTF-8 and a
+  foreign cache hit affected only their own candidates. All 12 probes finished
+  before one start on the slow eligible lexical winner. The saved inventory
+  and receipt agreed in roster order. The next all-offline submission did not
+  reuse those observations. An initial oversized-reply fixture lost its exit
+  trace when the controller aborted the sender; use malformed UTF-8 here and
+  test overflow separately. No overall deadline or cross-controller limit.
 
 ## Control exchanges
 

@@ -42,7 +42,9 @@ cmp README.md "$MARROW_HOME/$id.result.md"
 ```
 
 `plan` probes nodes and caches inputs locally without transferring or launching.
-`schedule` probes again and runs in a fresh directory, **not a sandbox**. Repeat
+`schedule` probes again and runs in a fresh directory, **not a sandbox**.
+Each refresh probes up to eight nodes concurrently and waits for all results.
+A slow node can still delay placement; the first reply does not win. Repeat
 `--input PATH` and `--output NAME` for up to 16 files each, 8 MiB per file.
 Use distinct flat names (letters, digits, `.`, `_`, `-`). `fetch` verifies
 content and refuses to overwrite an existing destination. A storage error can
@@ -268,11 +270,12 @@ sh tests/smoke.sh ./marrow
 sh tests/supervision.sh ./marrow  # kills only its own throwaway supervisor
 sh tests/ui.sh ./marrow  # requires curl
 python3 tests/submissions.py  # concurrent clients and lost responses
-python3 tests/transport.py    # isolated SSH policy, reply limits and malformed control traffic
+python3 tests/transport.py    # SSH policy, reply limits and concurrent probes; requires two CPUs
 python3 tests/doctor.py       # missing evidence, damaged files and bounded attach
 python3 tests/admission.py    # worker limits and stale starts; requires at least two CPUs
 python3 tests/persistence.py  # isolated file-size limit; Linux sync faults run in fleet --build
 python3 tests/storage.py      # bounded output, partial writes and concurrent object admission
+python3 -u tests/budgets.py   # optional: bounded timings, disposable workers, no remote connections
 # Optional, on a running disposable target:
 sh tests/target.sh container:marrow-lab ./marrow
 # Apple Silicon, Apple container running, x86 translation, Python 3 and network:
@@ -298,6 +301,7 @@ without authoring configuration files or installing external services.
 - [Vocabulary](CONTEXT.md)
 - [Architecture and milestones](docs/architecture.md)
 - [Release gates and verification commands](docs/readiness.md)
+- [CLI and scheduling measurements](docs/evidence/budgets.md)
 - [Why the core is deterministic](docs/adr/0001-deterministic-core.md)
 - [Why fleet membership is separate from consensus](docs/adr/0002-fleet-authority.md)
 
