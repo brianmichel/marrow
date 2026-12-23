@@ -232,6 +232,8 @@ priv fn cli(args: Vec<str>, direct: bool = false) -> u8
         let id = args[1]
         let dir = "$root/$id"
         if verb == "__supervise" && args.len() >= 3 {
+            // A delayed invocation must not recreate a missing lock on an old claim.
+            if std.sys.Fs.exists("$dir/claimed")? { fail std.sys.io(.Exists, "$dir/claimed") }
             std.sys.Fs.with_lock("$dir/supervisor.lock", .ExclusiveNonBlocking) {
                 supervise(root, dir, args.slice(2, args.len()))?
             }?

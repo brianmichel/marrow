@@ -42,7 +42,12 @@ unreferenced staging files or an incomplete reservation.
   a visible v3 Cancel-only terminal record and its directory before duplicate
   CLI acknowledgement or treating the slot as available in an offer or start.
 - Under the supervisor lock persist the exclusive `claimed` entry, then Start,
-  before launching the workload. Persist subsequent event replacements with
+  before launching the workload. For a new v3 Start the exclusive sibling is
+  `start-v1.json`. Its rename both publishes Start and consumes the only
+  [post-claim cancellation evidence](local.md#cancelling-an-unpublished-start).
+  An interrupted write can leave a partial sibling; never resume it. Require
+  exact bytes and successful file and directory re-sync before using a complete
+  sibling for explicit cancellation. Persist subsequent event replacements with
   the same barriers. A failure here need not reach the already detached
   submitter. Neither an incomplete record nor an I/O error authorizes retry.
 

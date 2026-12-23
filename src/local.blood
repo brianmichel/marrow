@@ -203,9 +203,44 @@ priv fn sync_prelaunch_cancel(dir: str, record: Record) needs { std.sys.Fs } fai
     }
 }
 
+priv fn exact_record(path: str, record: Record) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let info = std.sys.Fs.stat(path)?
+    let expected = std.json.encode(record)
+    if info.kind != .File || info.len != expected.len() { return false }
+    let text = std.sys.Fs.read_text(path) catch {
+        std.Malformed {} => return false,
+        _ => ?,
+    }
+    text == expected
+}
+
+priv fn check_start_stage(dir: str, record: Record) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let stage = "$dir/start-v1.json"
+    let claim = "$dir/claimed"
+    if !std.sys.Fs.exists(claim)? {
+        if std.sys.Fs.exists(stage)? { fail std.sys.io(.Invalid, stage) }
+        return
+    }
+    if std.sys.Fs.stat(claim)?.kind != .Dir { fail std.sys.io(.Invalid, claim) }
+    if std.sys.Fs.exists("$dir/cancel")? {
+        let marker = std.sys.Fs.stat("$dir/cancel")?
+        if marker.kind != .File || marker.len != 0 { fail std.sys.io(.Invalid, "$dir/cancel") }
+    }
+    let contents = std.sys.Fs.list_lossless(claim)?
+    let start = record.clone()
+    start.events.push(.Start)
+    if !contents.entries.is_empty() || !contents.invalid.is_empty() ||
+        !std.sys.Fs.exists(stage)? || !exact_record(stage, start)? {
+        fail std.sys.io(.Denied, "no matching unpublished Start; preserve the claim")
+    }
+    sync_record(stage)?
+}
+
 priv fn cancel_pending(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let path = "$dir/supervisor.lock"
-    let fd = std.sys.Fs.open(path, .ReadWriteCreateNoFollow)?
+    // A missing lock after claim must not be manufactured by recovery.
+    let how: std.sys.OpenHow = if std.sys.Fs.exists("$dir/claimed")? { .ReadNonBlockNoFollow } else { .ReadWriteCreateNoFollow }
+    let fd = std.sys.Fs.open(path, how)?
     defer std.sys.Fs.close_quiet(move fd)
     let lock = std.sys.Fs.stat_fd(fd)?
     if lock.kind != .File || lock.len != 0 { fail std.sys.io(.Invalid, path) }
@@ -217,21 +252,18 @@ priv fn cancel_pending(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } 
     let record = load_record(dir)?
     if record.code is .Some(_) { return sync_prelaunch_cancel(dir, record)? }
     let log = std.sys.Fs.stat("$dir/output")?
-    let encoded = std.sys.Fs.read_text("$dir/attempt.json") catch {
-        std.Malformed {} => fail std.sys.io(.Invalid, dir),
-        _ => ?,
+    if !pristine_pending(record) || !exact_record("$dir/attempt.json", record)? ||
+        std.sys.Fs.exists("$dir/results.json")? || log.kind != .File || log.len != 0 {
+        fail std.sys.io(.Denied, "attempt is not pristine")
     }
-    if !pristine_pending(record) || encoded != std.json.encode(record) ||
-        std.sys.Fs.exists("$dir/claimed")? || std.sys.Fs.exists("$dir/results.json")? || log.kind != .File || log.len != 0 {
-        fail std.sys.io(.Denied, "attempt is not pristine and unclaimed")
-    }
+    check_start_stage(dir, record)?
     save_prelaunch_cancel(dir, mut record)?
 }
 
 priv fn cancel_attempt(root: str, dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     if std.sys.Fs.stat(dir)?.kind != .Dir { fail std.sys.io(.Invalid, dir) }
     let record = load_record(dir)?
-    if record.version != 3 || phase_of(record) != .Pending || std.sys.Fs.exists("$dir/claimed")? {
+    if record.version != 3 || phase_of(record) != .Pending {
         return request_cancel(dir)?
     }
     // The submitter can still write a spawn failure until it releases admission.
@@ -243,7 +275,8 @@ priv fn cancel_attempt(root: str, dir: str) needs { std.sys.Fs } fails { std.sys
 priv fn supervise(root: str, dir: str, args: Vec<str>)
     needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let record = load_record(dir)?
-    if phase_of(record) != .Pending || record.program != args[0] {
+    let stage = "$dir/start-v1.json"
+    if phase_of(record) != .Pending || record.program != args[0] || std.sys.Fs.exists(stage)? {
         fail std.sys.io(.Invalid, dir)
     }
     // Only one supervisor can claim the right to launch this attempt.
@@ -252,9 +285,16 @@ priv fn supervise(root: str, dir: str, args: Vec<str>)
     if std.sys.Fs.exists("$dir/cancel")? {
         return save_prelaunch_cancel(dir, mut record)?
     }
-    record.version = 3
     record.events.push(.Start)
-    save(dir, record)?
+    if record.version == 3 {
+        // The rename consumes the cancellation witness exactly when Start becomes visible.
+        write_new(stage, std.json.encode(record), false)?
+        std.sys.Fs.rename(stage, "$dir/attempt.json")?
+        sync_path(dir)?
+    } else {
+        record.version = 3
+        save(dir, record)?
+    }
     let start = std.sys.Clock.now()
     let code = run_child(dir, args, mut record) catch {
         std.sys.IoError { kind, path } => {

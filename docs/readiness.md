@@ -7,7 +7,7 @@ protocol or runtime require rerunning relevant checks.
 
 | Gate | Evidence so far | Still required |
 | --- | --- | --- |
-| Dispatch and recovery | [Fleet run](evidence/fleet.md), [submission faults](../tests/submissions.py), [handoff model](../src/target_tests.blood), [startup and supervisor loss](#read-only-diagnosis), [dispatch sync cuts](#dispatch-sync-cuts), [offline controller restore](#offline-controller-restore), [contended recovery](evidence/soak.md), [explicit pre-claim cancellation](#pre-claim-cancellation) | Recovery after claim or ambiguous startup, hung supervisors, power-loss ordering, complete worker backup and fenced recovery, safe operator reconciliation |
+| Dispatch and recovery | [Fleet run](evidence/fleet.md), [submission faults](../tests/submissions.py), [handoff model](../src/target_tests.blood), [startup and supervisor loss](#read-only-diagnosis), [dispatch sync cuts](#dispatch-sync-cuts), [offline controller restore](#offline-controller-restore), [contended recovery](evidence/soak.md), [explicit pre-claim cancellation](#pre-claim-cancellation), [staged Start cancellation](#staged-start-cancellation) | Bare claims and ambiguous startup, recovery after Start, hung supervisors, power-loss ordering, complete worker backup and fenced recovery, safe operator reconciliation |
 | Placement and capacity | [Bounded scheduler](../src/scheduler_tests.blood), [worker ceilings and stale probes](#worker-admission), [64 one-slot rounds per platform](evidence/soak.md) | Resource pressure, changing CPU quotas, longer runs and larger fleets |
 | Replicated control | [Authority boundary](adr/0002-fleet-authority.md), [fixed-quorum core and models](#replicated-control-models) | Verify configuration changes and broader message schedules; implement and test durable state, snapshot installation and target fencing before HA claims |
 | Execution and storage | [Verified transfer](specifications/fleet.md), [bounded logs and objects](#bounded-logs-and-objects), [dispatch faults](#dispatch-sync-cuts) | Isolation, aggregate history and workspace limits, retention that preserves live attempts and submission bindings, sustained volume exhaustion and recovery |
@@ -79,6 +79,51 @@ never corrupt, stop or replace an operator's nodes to exercise a failure path.
 Do not report skipped gates as passing. Record the platform, workload, failure
 injection, expected result, observed result and remaining limits for each drill.
 
+## Staged Start cancellation
+
+2026-12-23, after the release review above. **Production still on hold.**
+[Protocol and failure assumptions](specifications/local.md#cancelling-an-unpublished-start).
+A durable claim alone cannot distinguish a startup interruption from silent
+work with damaged history. A new v3 supervisor now publishes Start by renaming
+an exclusive, versioned sibling. Only while the matching sibling **and**
+pristine pending record survive can an explicit CLI cancel settle that claim.
+No relaunch, rollback, key release or settlement based on silence.
+
+- Blood 0.0.19, macOS 27.2.1 ARM64 and disposable Ubuntu 24.04: the minimum
+  checks passed, including `python3 -u tests/fleet.py --build` (181.3 s) with
+  **translated** x86-64. Both native platforms passed 36 tests. The [claimed
+  attempt table](../src/attempt_tests.blood) compared 81 cases against real
+  files and locks: versions 1–3 × pending/running/cancelling × missing/busy/
+  released lock × absent/foreign/matching stage. Only one case settled. The
+  [CLI checks](../tests/persistence.py) refused a 16-byte prefix, altered
+  bytes, FIFO, symlink, missing lock, orphan stage and inconsistent evidence.
+  Four cancels racing a delayed supervisor left one Cancel and no effect.
+- On Linux ARM64 `strace` injected EIO and SIGKILL at the claim, staged
+  file and Start directory barriers, plus SIGKILL at log sync after a shell
+  marker effect. Only the staged-file cut allowed recovery. Even replacing
+  the published event file alone with the original pending bytes could not
+  recover a slot. Repeating both faults at each of four recovery barriers
+  (stage, directory, Cancel file, directory) left pending before rename and
+  Cancel visible only after. A real supervisor delayed four seconds at the
+  stage flush accepted only a marker while busy. After injected EIO it left
+  the slot occupied until explicit cancel. A duplicate start failed and a
+  new ID ran in the single slot.
+- On Mac the [transport shim](../tests/submissions.py) refused wrong pins;
+  dropping cancel before or after delivery left pending or Cancel respectively,
+  with the original key and unconfirmed receipt. Separately, built `f30e6ea`,
+  `625e9b1` and `d75b026` from `git archive` with the pinned compiler. A
+  16-byte write limit stranded a real claim from each; none qualified. On
+  synthetic matching stages, raced each old supervisor against two new
+  CLI cancels and `doctor` 16 times. All 48 ended Cancel-only, no shell
+  marker effect, including after a repeated supervisor invocation.
+
+This bounds observations, not interleavings. Keep matching writers; the old
+binary checks are not downgrade support. No recovery before a complete stage
+on a claim, after Start, or for a hung holder. Unused stages remain beside
+cancelled records. Assumes intact private state, reliable locks, atomic rename
+and truthful sync. No physical power loss, coordinated corruption, native
+x86-64 or new release-candidate evidence.
+
 ## Pre-claim cancellation
 
 2026-12-23, Blood 0.0.19. [Protocol and assumptions](specifications/local.md#explicit-cancellation-before-claim).
@@ -115,7 +160,7 @@ not automatic recovery, relaunch, proof of failure or a way to release a key.
   changed worker identity. With the original pins the cancel succeeded and
   replay returned the original keyed ID and untouched unconfirmed receipt.
 
-No settlement for an abandoned claim or started work. If cancellation itself
+That path alone cannot settle a claim or started work. If cancellation itself
 fails before publishing, startup can still proceed or the attempt can remain
 stranded. Each offer and managed admission re-syncs all v3 Cancel-only
 records; the cost grows with that history. This assumes intact private state,

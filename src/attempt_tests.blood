@@ -118,3 +118,56 @@ test "pristine_pending admits only the original v3 record, not histories replayi
         }
     }
 }
+
+priv fn check_claim_cancel(root: str, version: u8, events: Vec<Event>, lock: Supervision, stage: Option<str>)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = "$root/1-2"
+    std.sys.Fs.create_dir_mode(dir, 0o700)?
+    std.sys.Fs.create_dir_mode("$dir/claimed", 0o700)?
+    std.sys.Fs.write_atomic("$dir/output", "")?
+    std.sys.Fs.write_atomic("$root/admission.lock", "")?
+    let record = Record { version, program: "sh", events: events.clone(), code: .None }
+    std.sys.Fs.write_atomic("$dir/attempt.json", std.json.encode(record))?
+    if stage is .Some(program) {
+        let start = Record { version: 3, program: program.clone(), events: [.Start], code: .None }
+        std.sys.Fs.write_atomic("$dir/start-v1.json", std.json.encode(start))?
+    }
+    let initial = version == 3 && events.is_empty()
+    let settle = initial && lock == .Released && stage == .Some("sh")
+    let marker = lock == .Busy || (lock == .MissingLock && !initial)
+    let path = "$dir/supervisor.lock"
+    if lock == .Busy {
+        std.sys.Fs.with_lock(path, .Exclusive) { cancel_attempt(root, dir)? }?
+    } else {
+        if lock == .Released { std.sys.Fs.write_atomic(path, "")? }
+        let result = try cancel_attempt(root, dir)
+        assert result.is_ok() == (settle || marker)
+    }
+    if settle {
+        record.events.push(.Cancel)
+        record.code = .Some(130)
+    }
+    assert std.json.encode(load_record(dir)?) == std.json.encode(record)
+    assert std.sys.Fs.exists(path)? == (lock != .MissingLock)
+    assert std.sys.Fs.exists("$dir/cancel")? == marker
+}
+
+test "cancel_attempt settles a claim only before publication with a matching stage and a released lock" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let histories: Vec<Vec<Event>> = [[], [.Start], [.Start, .Cancel]]
+        let locks: Vec<Supervision> = [.MissingLock, .Busy, .Released]
+        let versions: Vec<u8> = [1, 2, 3]
+        let stages: Vec<Option<str>> = [.None, .Some("other"), .Some("sh")]
+        for version in versions {
+            for events in histories {
+                for lock in locks {
+                    for stage in stages {
+                        let tmp = std.r#test.TempDir.new()?
+                        defer std.r#test.TempDir.close(move tmp)?
+                        check_claim_cancel(tmp.path(), version, events, lock, stage)?
+                    }
+                }
+            }
+        }
+    }
+}

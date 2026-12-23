@@ -57,8 +57,8 @@ body = sys.stdin.buffer.read()
 request = json.loads(body)
 if request.get('op') in ('probe', 'start'):
     assert request['version'] == 3
-mode = os.environ.get('DROP') if request.get('op') == 'start' else None
-if mode == 'before': sys.exit(1)
+mode = os.environ.get('DROP') if request.get('op') == 'start' or request.get('args', [])[:1] == ['cancel'] else None
+if mode in ('before', 'claimed'): sys.exit(1)
 if mode == 'mismatch':
     request['dispatch'] = '0' * 48
     body = json.dumps(request).encode()
@@ -71,7 +71,7 @@ sys.exit(p.returncode)
     transport.chmod(0o700)
     env.update(PATH=str(home) + os.pathsep + env['PATH'], MARROW_BIN=str(BIN))
     cli('join', 'remote', 'container:test')
-    for mode in ['before', 'after', 'mismatch']:
+    for mode in ['before', 'after', 'mismatch', 'claimed']:
         env['DROP'] = mode
         request = ['schedule', '--key', mode, '--', 'sh', '-c', 'echo once >> "$1"', 'sh', launches]
         cli(*request, ok=False)
@@ -89,20 +89,25 @@ sys.exit(p.returncode)
         assert next(r for r in scan if r['id'] == task)['observation']['issues'] == ['remote_not_checked']
         report, = json.loads(cli('doctor', task, '--json'))['reports']
         assert not report['acknowledged'] and not receipt(task)['acknowledged']
-        assert report['observation']['issues'] == {'before': ['orphaned_receipt'], 'after': [],
+        assert report['observation']['issues'] == {'before': ['orphaned_receipt'], 'claimed': ['orphaned_receipt'], 'after': [],
                                                     'mismatch': ['unverified_dispatch']}[mode]
         cli('reconcile', task, ok=mode == 'after')
         assert receipt(task)['acknowledged'] == (mode == 'after')
         if mode == 'after':
             cli('reconcile', task)
-        if mode == 'before':
-            # Model the later arrival of a published reservation, without supervisor spawn.
+        if mode in ('before', 'claimed'):
+            # Model a later reservation stranded before spawn or during Start staging.
             original = receipt(task)
             directory = home / 'remote' / task
             directory.mkdir()
             (directory / 'attempt.json').write_text('{"version":3,"program":"sh","events":[],"code":null,"name":null,"elapsed_ms":null,"issue":""}')
             (directory / 'output').touch()
             (directory / 'workspace.json').write_text(json.dumps(original['plan']['workspace']))
+            if mode == 'claimed':
+                (directory / 'claimed').mkdir()
+                (directory / 'supervisor.lock').touch()
+                initial = (directory / 'attempt.json').read_text()
+                (directory / 'start-v1.json').write_text(initial.replace('"events":[]', '"events":["Start"]'))
             tag = directory / 'dispatch.json'
             tag.write_text(json.dumps('0' * 48))
             cli('cancel', task, ok=False)
@@ -112,14 +117,21 @@ sys.exit(p.returncode)
             identity.write_text('0' * 48)
             cli('cancel', task, ok=False)
             identity.write_text(pin)
-            assert not (directory / 'supervisor.lock').exists()
+            assert (directory / 'supervisor.lock').exists() == (mode == 'claimed')
             assert not json.loads(cli('inspect', task))['events']
+            if mode == 'claimed':
+                for drop in ('before', 'after'):
+                    env['DROP'] = drop
+                    cli('cancel', task, ok=False)
+                    del env['DROP']
+                    assert json.loads(cli('inspect', task))['events'] == ([] if drop == 'before' else ['Cancel'])
+                print('CLAIM lost cancel request and lost cancel response distinguished by pinned inspection')
             cli('cancel', task)
             assert json.loads(cli('inspect', task))['events'] == ['Cancel']
             assert cli('lookup', mode) == cli(*request) == task and receipt(task) == original
             print('PIN cancellation required the original identity and dispatch, retained key and unconfirmed receipt')
     assert launches.read_text() == 'once\n' * 3
-    assert len(cli('placements').splitlines()) == 4
+    assert len(cli('placements').splitlines()) == 5
     print('RECOVERY lost reply confirmed; missing dispatch and mismatched tag never confirmed or relaunched')
 
     # An old receipt for the same ID must not override a new target's tag.

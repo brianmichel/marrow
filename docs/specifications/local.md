@@ -74,9 +74,10 @@ lock file, or an I/O error. This requires reliable local filesystem locks.
 
 `attach` drains available output and returns 125 with an explicit diagnostic
 on loss. `logs` and `inspect` still read the original output and event record.
-Refuse cancellation of an attempt known to be unsupervised. The workload may
-outlive its supervisor: reserve its slot, never signal a stored PID and never
-launch a replacement. The protocol does not detect a hung holder or guarantee
+Refuse cancellation of unsupervised work except for the [unpublished
+Start](#cancelling-an-unpublished-start) cut below. The workload may outlive
+its supervisor: reserve its slot, never signal a stored PID and never launch
+a replacement. The protocol does not detect a hung holder or guarantee
 that a supervisor starting up will reach its claim.
 
 ## Explicit cancellation before claim
@@ -104,10 +105,10 @@ supervisor must reject a terminal record, even if it was spawned earlier.
 2. Under both locks reread the record. Only settle the exact current v3
    initial encoding: valid program and optional name, empty events, no code,
    elapsed time or issue. Require no claim, an empty regular log and no
-   results. Refuse inconsistent evidence. A terminal record wins; never turn
-   an observed Start, abandoned claim, damaged record, legacy format or a
-   timeout into a terminal cancellation. Legacy and active requests retain
-   their existing marker semantics; known supervisor loss remains an error.
+   results or staged Start. Refuse inconsistent evidence. A terminal record
+   wins; never turn an observed Start, a bare claim, damaged record, legacy
+   format or a timeout into a terminal cancellation. Legacy and active requests
+   retain their marker semantics; known loss after Start remains an error.
 3. Persist the existing v3 `[Cancel]`, code 130, before releasing the locks.
    On failure before rename the attempt can remain pending (a racing
    supervisor may have failed to take the lock), or still start later. A
@@ -119,6 +120,44 @@ supervisor must reject a terminal record, even if it was spawned earlier.
 The bounded check covers event sequences up to length three and both race
 winners at the CLI boundary. It assumes serialized publication, not a proof
 of kernel locking, stable storage, workload termination or progress.
+
+## Cancelling an unpublished Start
+
+The old `claimed` directory alone is **not** evidence of nonexecution. A
+silent workload with a damaged or reverted event file can look just like
+an interrupted startup. Do not recover historical claims. For new v3
+attempts use the actual rename source as positive, single-use evidence:
+
+1. Under the exclusive supervisor lock, require no `start-v1.json` sibling
+   before claiming. Exclusively create `claimed`, sync the attempt directory
+   and handle any early cancel marker as before. Only then exclusively create
+   `start-v1.json` (0600), containing exactly the v3 record with Start added.
+   Stable-sync and close it. This is staging, **not** an event or authority.
+2. Atomically rename that sibling over `attempt.json` and sync the directory
+   before launch. Publication consumes the witness in the same operation.
+   Never recreate, resume or promote an abandoned stage. No other writer,
+   including the submitter's spawn-error path, uses that name. Earlier
+   supervisors either reject v3 or take the same lock and cannot pass the
+   existing exclusive claim. Older v1–2 attempts retain their previous path.
+3. Only explicit CLI cancellation can use the witness. Apply the same pins,
+   admission and supervisor locks, reread and pristine-record checks as above.
+   Require the existing lock, an empty claim directory, empty regular log,
+   no results, and an exact regular staged Start derived from this pending
+   record. Any existing cancel marker must be an empty regular file. Re-sync
+   the stage and its directory before persisting Cancel/130.
+   Retain the claim and unused stage. Duplicate cancel and managed admission
+   re-sync the Cancel record as above. A lost reply changes neither the key
+   nor the placement. Busy supervisors still own their launch/stop decision.
+
+Crash before staging, short or wrong stage, missing lock, or **any** visible
+Start (including a failed directory sync before launch): no such settlement.
+A crash with complete stage but failed file sync needs successful re-sync;
+any barrier failure stops that operation. Assume the same storage and lock
+contract as above, including atomic rename and no rollback. An isolated
+reversion of the record after Start cannot restore the consumed stage. This
+is not protection from fabricated evidence, coordinated damage, lost writes
+on lying storage, hostile changes or replaying an old whole directory. Never
+manufacture a stage, remove a claim or infer retry authority from a cancel.
 
 ## Read-only diagnosis and following output
 

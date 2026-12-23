@@ -158,6 +158,9 @@ priv fn advice(report: Report) -> str {
     let id = report.id
     if obs.issues.contains("remote_not_checked") { return "Run marrow doctor $id to check the pinned worker." }
     if obs.state == "offline" { return "Check transport and worker version; reconnect before drawing conclusions." }
+    if obs.state == "unsupervised" && obs.phase == .Some("pending") {
+        return "No Start recorded. Check worker storage; only a matching unpublished Start can permit marrow cancel $id. Do not retry."
+    }
     if obs.state == "unsupervised" { return "Work may still be running. Check processes and effects on the worker; do not retry." }
     if obs.issues.contains("unclaimed") { return "Startup not confirmed. Check the worker before retrying; the slot remains occupied." }
     if obs.issues.contains("orphaned_receipt") { return "No attempt found. Check marrow explain $id and worker storage; do not redispatch." }

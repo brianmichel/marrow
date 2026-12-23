@@ -148,7 +148,8 @@ receipts `remote_not_checked`; use an explicit ID to check one.
   startup or a crash before claim. `orphaned_receipt` means no attempt directory
   was found on the pinned worker. Recheck the node and storage before acting.
 - **unsupervised**: the supervisor lock was released after claim without a
-  terminal record. Check for surviving work and effects on the node.
+  terminal record. Check for surviving work and effects on the node. If the
+  recorded phase is `pending`, see the narrow cancellation case below.
 - **offline**: no usable connection. Check transport and worker version.
 - **failed**: a failure was recorded. Review `logs` and `inspect`.
 
@@ -206,15 +207,20 @@ to find the ID, `logs ID` for a snapshot, or `attach ID` to stream from the
 beginning and return the command's exit code. `cancel ID` requests a hard stop
 of the process group. Check `status ID` for the outcome.
 
-If `doctor ID` reports `unclaimed`, startup may be slow or have stopped.
 To **cancel**, not retry, use `marrow cancel ID` on the original controller
-and check `marrow inspect ID`. With matching workers, an intact unclaimed
-v3 attempt can be [cancelled before launch](docs/specifications/local.md#explicit-cancellation-before-claim)
-even if its supervisor never starts. Look for exactly `["Cancel"]` and exit
-130. A `Start` means work may already have had effects. On storage errors,
-check the worker before repeating `cancel`; the change may be visible despite
-the error. No key is released, and no claimed or started attempt is declared
-stopped just because a supervisor disappeared.
+and check `marrow inspect ID`. Matching workers can settle two startup cuts:
+
+- `unclaimed`: an intact v3 attempt can be [cancelled before claim](docs/specifications/local.md#explicit-cancellation-before-claim)
+  even if its supervisor never starts.
+- `unsupervised` with recorded phase `pending`: only if the new supervisor
+  left an exact [unpublished Start](docs/specifications/local.md#cancelling-an-unpublished-start).
+  A bare claim, older writer or partial write is not enough. Never edit the
+  directory to make a cancellation pass.
+
+Look for exactly `["Cancel"]` and exit 130. A `Start` means work may already
+have had effects. On storage errors or a lost response, check the worker
+before repeating `cancel`; the change may be visible despite the error. No
+key is released.
 
 The [local supervisor](docs/specifications/local.md) runs the exact argument
 vector in the submitting directory with your environment and no stdin. This is
@@ -226,8 +232,8 @@ Logs can still contain sensitive data and are not rotated. If a supervisor dies,
 its output pipe closes. Work can survive, but further writes can fail or kill
 the writer. After claim, `status` and both monitors show **unsupervised**.
 `attach` drains available output, warns and exits 125. The workload may still
-be running. Check the node before retrying; Marrow keeps its slot reserved and
-refuses cancellation on known supervisor loss. Before claim or without lock
+be running. After Start, Marrow keeps its slot reserved and refuses cancellation
+on known supervisor loss. Before claim or without lock
 evidence, `attach` allows about two seconds for startup, then warns and exits
 125 if supervision is still **unknown**. A hung lock holder can still leave
 `attach` waiting; Ctrl-C detaches. Use `doctor ID` to investigate.

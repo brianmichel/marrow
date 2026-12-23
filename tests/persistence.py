@@ -10,6 +10,7 @@ import resource
 import signal
 import subprocess
 import tempfile
+import time
 
 
 def limited_file():
@@ -106,6 +107,62 @@ def cancel_checks(binary, tmp, cli, command):
     print('RACE busy supervisor retained launch decision; Start won during admission wait, no stale overwrite')
 
 
+def claim_checks(tmp, cli, command):
+    home = tmp / 'claim'
+    supervisor = ['__supervise', '1-2', *command]
+    cli(home, 'capacity', '1')
+    cli(home, 'join', 'here', 'local')
+    record = pending_attempt(home)
+    directory = record.parent
+    initial = record.read_text()
+    start = initial.replace('"events":[]', '"events":["Start"]')
+    stage = directory / 'start-v1.json'
+    claim = directory / 'claimed'
+    lock = directory / 'supervisor.lock'
+
+    # A real failed exclusive write leaves only a prefix after claim.
+    cli(home, *supervisor, limit=True, ok=False)
+    assert claim.is_dir() and stage.read_text() == start[:16]
+    for text in (start[:16], start + ' ', start.replace('test', 'else'), initial):
+        stage.write_text(text)
+        cli(home, 'cancel', '1-2', ok=False)
+    stage.unlink()
+    os.mkfifo(stage)
+    cli(home, 'cancel', '1-2', ok=False)
+    stage.unlink()
+    copy = home / 'copy'
+    copy.write_text(start)
+    stage.symlink_to(copy)
+    cli(home, 'cancel', '1-2', ok=False)
+    stage.unlink()
+    stage.write_text(start)
+    lock.unlink()
+    cli(home, *supervisor, ok=False)
+    cli(home, 'cancel', '1-2', ok=False)
+    assert not lock.exists()
+    lock.touch()
+    for path in (claim / 'unexpected', directory / 'cancel', directory / 'results.json'):
+        path.write_text('unexpected')
+        cli(home, 'cancel', '1-2', ok=False)
+        path.unlink()
+    claim.rmdir()
+    cli(home, *supervisor, ok=False)
+    cli(home, 'cancel', '1-2', ok=False)
+    assert not claim.exists()
+    claim.mkdir()
+    cli(home, 'cancel', '1-2', limit=True, ok=False)
+    assert record.read_text() == initial and 'full' in cli(home, 'nodes')
+    assert 'unpublished Start' in cli(home, 'doctor', '1-2')
+    with concurrent.futures.ThreadPoolExecutor(5) as pool:
+        delayed = pool.submit(cli, home, *supervisor, ok=False)
+        list(pool.map(lambda _: cli(home, 'cancel', '1-2'), range(4)))
+        delayed.result()
+    assert json.loads(cli(home, 'inspect', '1-2')) == dict(json.loads(initial), events=['Cancel'], code=130)
+    assert stage.read_text() == start and claim.is_dir() and not (home / 'effects').exists()
+    assert 'eligible' in cli(home, 'nodes')
+    print('CLAIM short stage, inconsistent files and failed Cancel withheld release; delayed supervisor fenced')
+
+
 def check(binary, tmp, trace):
     def cli(home, *args, request=None, ok=True, limit=False, cut=0, error='ENOSPC', diagnostic=None, handled=False):
         command = [binary, *args]
@@ -141,6 +198,7 @@ def check(binary, tmp, trace):
     assert (home / 'effects').read_text() == 'ran\n'
     print('WRITE file limit: no partial attempt or launch; fresh submission recovered')
     cancel_checks(binary, tmp, cli, command)
+    claim_checks(tmp, cli, command)
     if not trace:
         return
 
@@ -241,6 +299,61 @@ def check(binary, tmp, trace):
         if reply:
             assert json.loads(reply)['dispatch'] == start['dispatch']
     print('WORKER node ID creation and recovery; ten admission cuts; reservation fenced, no launch')
+
+    # Use the last real reservation (pending, no spawn). Hold its sole supervisor
+    # in the staged file flush: a busy lock permits a marker, not settlement.
+    home = tmp / 'worker-13'
+    supervise = ['__supervise', '1-2', *command]
+    stage = attempt + '/start-v1.json'
+    sibling = home / '1-2/start-v1.json'
+    cli(home, 'capacity', '1')
+    with subprocess.Popen(['strace', '-q', '-y', '-o', tmp / 'trace', '-e', 'trace=fsync',
+                           '-e', 'inject=fsync:error=EIO:delay_enter=4s:when=2', binary, *supervise],
+                          env=dict(os.environ, MARROW_HOME=str(home)), stderr=subprocess.PIPE) as holder:
+        for _ in range(200):
+            if sibling.exists():
+                break
+            time.sleep(.01)
+        assert sibling.exists() and holder.poll() is None
+        cli(home, 'cancel', '1-2')
+        assert (home / '1-2/cancel').exists() and not json.loads(cli(home, 'inspect', '1-2'))['events']
+        assert holder.wait(timeout=8) == 1 and '= -1 EIO' in (tmp / 'trace').read_text()
+    assert json.loads(cli(home, '__fleet', request=probe))['offer']['active'] == 1
+    cli(home, 'cancel', '1-2')
+    cli(home, *supervise, ok=False)
+    cli(home, '__fleet', request=start, ok=False)
+    assert json.loads(cli(home, 'inspect', '1-2'))['events'] == ['Cancel'] and not (home / 'effects').exists()
+    other = dict(start, id='2-2', args=['true'])
+    cli(home, '__fleet', request=other)
+    cli(home, 'attach', '2-2')
+    print('CLAIM delayed stage EIO: busy lock left only a marker; explicit cancel after loss freed one slot')
+
+    for error in ('EIO', 'SIGKILL'):
+        for n in range(1, 4 if error == 'EIO' else 5):
+            home = tmp / f'claim-{error}-{n}'
+            cli(home, 'capacity', '1')
+            record = pending_attempt(home)
+            initial = record.read_text()
+            fail_at(home, [attempt, stage, attempt, attempt + '/output'], n, *supervise, error=error)
+            assert (record.parent / 'start-v1.json').exists() == (n == 2)
+            assert json.loads(record.read_text())['events'] == ([] if n <= 2 else ['Start'])
+            assert (home / 'effects').exists() == (n == 4)
+            cli(home, *supervise, ok=False)
+            if n != 2:
+                cli(home, 'cancel', '1-2', ok=False)
+                if n >= 3:
+                    # Even an isolated reversion to exact pending cannot restore the consumed sibling.
+                    record.write_text(initial)
+                    cli(home, 'cancel', '1-2', ok=False)
+                assert json.loads(cli(home, '__fleet', request=probe))['offer']['active'] == 1
+                continue
+            for cut in range(1, 5):
+                fail_at(home, [stage, attempt, pending, attempt], cut, 'cancel', '1-2', error=error)
+                assert json.loads(record.read_text())['events'] == (['Cancel'] if cut == 4 else [])
+            cli(home, 'cancel', '1-2')
+            cli(home, *supervise, ok=False)
+            assert not (home / 'effects').exists() and json.loads(cli(home, '__fleet', request=probe))['offer']['active'] == 0
+    print('CLAIM seven supervisor and eight recovery cuts; bare claims and published Start remained blocked')
 
     # Kill the accepting process after pending rename, before supervisor spawn.
     home = tmp / 'worker-killed'
