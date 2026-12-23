@@ -1,0 +1,92 @@
+namespace marrow
+
+@derive(Copy)
+priv struct AttemptModel {}
+
+impl verify.Named<Event> for AttemptModel {
+    fn action_name(_m: Self, event: Event) -> str {
+        match (event) {
+            .Start => "start",
+            .Cancel => "cancel",
+            .Succeed => "succeed",
+            .Fail => "fail",
+        }
+    }
+}
+
+impl verify.Model<Phase, Event> for AttemptModel {
+    fn init(_m: Self, mut out: Vec<Phase>) { out.push(.Pending) }
+
+    fn actions(_m: Self, _phase: Phase, mut out: Vec<Event>) {
+        out.push(.Start)
+        out.push(.Cancel)
+        out.push(.Succeed)
+        out.push(.Fail)
+    }
+
+    // Specify each event independently of the core's per-phase implementation.
+    fn step(_m: Self, phase: Phase, event: Event) -> Option<Phase> {
+        let next: Phase = match (event) {
+            .Start => if phase == .Pending { .Running } else { phase },
+            .Cancel => match (phase) {
+                .Pending => .Cancelled,
+                .Running => .Cancelling,
+                _ => phase,
+            },
+            .Succeed => match (phase) {
+                .Running => .Succeeded,
+                .Cancelling => .Cancelled,
+                _ => phase,
+            },
+            .Fail => match (phase) {
+                .Running => .Failed,
+                .Cancelling => .Cancelled,
+                _ => phase,
+            },
+        }
+        .Some(next)
+    }
+
+    fn check(m: Self, phase: Phase, mut broken: Vec<verify.FailureId>) {
+        let events: Vec<Event> = []
+        verify.Model.actions(m, phase, mut events)
+        for event in events {
+            let .Some(next) = verify.Model.step(m, phase, event) else { continue }
+            if phase == .Succeeded || phase == .Failed || phase == .Cancelled {
+                if next != phase {
+                    broken.push(verify.FailureId.invariant("attempt", .Custom("terminal outcome changed")))
+                }
+            }
+            if phase == .Cancelling && next != .Cancelling && next != .Cancelled {
+                broken.push(verify.FailureId.invariant("attempt", .Custom("cancellation lost")))
+            }
+            if next == .Succeeded && phase != .Succeeded && phase != .Running {
+                broken.push(verify.FailureId.invariant("attempt", .Custom("success without start")))
+            }
+            if verify.Model.step(m, next, event) != .Some(next) {
+                broken.push(verify.FailureId.invariant("attempt", .Custom("duplicate event changed phase")))
+            }
+        }
+    }
+}
+
+@derive(Copy)
+priv struct AttemptMachine { priv phase: Phase }
+
+impl verify.Sut<Phase, Event> for AttemptMachine {
+    fn reset(mut sut: Self) { sut.phase = .Pending }
+    fn observe(sut: Self) -> Phase { sut.phase }
+    fn apply(mut sut: Self, event: Event) fails { verify.Refused } {
+        sut.phase = advance(sut.phase, event)
+    }
+}
+
+test "every reachable attempt transition agrees with the specification" {
+    let spec = verify.spec<AttemptModel, Phase, Event>(AttemptModel {})
+    let graph = spec.explore(.{ name: "attempt" })
+    assert graph.states_len() == 6
+    assert graph.generated_edges() == 24
+
+    let machine = AttemptMachine { phase: .Pending }
+    spec.conform(graph, mut machine, .{ name: "attempt" })
+}

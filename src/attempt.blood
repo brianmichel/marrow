@@ -1,0 +1,32 @@
+namespace marrow
+
+@derive(Copy, Eq, Hash)
+pub enum Phase { Pending, Running, Cancelling, Succeeded, Failed, Cancelled }
+
+@derive(Copy, Eq, Hash)
+pub enum Event { Start, Cancel, Succeed, Fail }
+
+/// Apply one ordered event for the same attempt. An unchanged phase is a no-op.
+pub fn advance(phase: Phase, event: Event) -> Phase {
+    match (phase) {
+        .Pending => match (event) {
+            .Start => .Running,
+            .Cancel => .Cancelled,
+            _ => phase,
+        },
+        .Running => match (event) {
+            .Start => phase,
+            .Cancel => .Cancelling,
+            .Succeed => .Succeeded,
+            .Fail => .Failed,
+        },
+        .Cancelling => match (event) {
+            .Succeed => .Cancelled,
+            .Fail => .Cancelled,
+            _ => phase,
+        },
+        .Succeeded => phase,
+        .Failed => phase,
+        .Cancelled => phase,
+    }
+}
