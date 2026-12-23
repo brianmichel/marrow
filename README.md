@@ -5,7 +5,8 @@ The goal: run work on your own machines, disconnect, and come back to a durable
 record of what ran, where, why, and with which inputs and outputs.
 
 **Status:** local execution for trusted commands, with detached supervision,
-combined logs, cancellation and replayable attempt records. No network yet.
+combined logs, cancellation, a terminal console and a loopback-only web UI.
+No remote execution yet.
 
 ## Build and run
 
@@ -20,6 +21,35 @@ mise exec -- blood build -o ./marrow
 ```
 
 With mise activated in your shell, you can omit `mise exec --`.
+
+## Try the monitors
+
+```sh
+./marrow console
+```
+
+Press **d** to start a real 20-second sample. Use **↑/↓** or **k/j** to select
+an attempt, **c** then **y** to cancel it, and **q** to leave. Use a terminal
+at least 66 columns by 14 rows. Redirected output falls back to `history`.
+
+In another terminal, with the same `MARROW_HOME`:
+
+```sh
+./marrow ui
+```
+
+Open the private link it prints. Search by program or ID, filter by state,
+inspect lifecycle events, pause the output tail, start a demo, or cancel an
+attempt. Both monitors preview the last 16 KiB; `logs` prints the full output.
+Neither monitor must stay open for tasks to run.
+
+The [dashboard](docs/specifications/monitor.md) and all assets ship inside the
+binary. It listens on a random port on `127.0.0.1`. Anyone with the link and
+local access can read logs and cancel work. Do not share it or forward the port.
+Ctrl-C stops the server and invalidates the link. Arbitrary commands can only
+be submitted through the CLI.
+
+## Submit your own command
 
 ```sh
 id=$(./marrow run -- /bin/sh -c 'for i in 1 2 3 4 5; do echo "tick $i"; sleep 1; done')
@@ -49,9 +79,10 @@ mise exec -- blood test
 mise exec -- blood check
 mise exec -- blood lint src/*.blood
 sh tests/smoke.sh ./marrow
+sh tests/ui.sh ./marrow  # requires curl
 ```
 
-`blood pkg fetch` installs the `verify` test dependency pinned in `package.lock`.
+`blood pkg fetch` installs Blood's `http` and `verify` packages and their locked dependencies.
 The [model](src/attempt_tests.blood) enumerates all four events in each of six
 reachable states. A conformance test compares the [core](src/attempt.blood)
 against that model, including duplicate events and cancellation races.

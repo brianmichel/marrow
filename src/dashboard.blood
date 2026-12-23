@@ -1,0 +1,67 @@
+namespace marrow
+
+priv fn api(req: http.Request, root: str) -> http.Response
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    if req.route_id == 1 { return http.Response.json(200, snapshot(root)?) }
+    if req.route_id == 4 { return http.Response.json(201, demo(root)?) }
+    let id = req.param(0) ?? ""
+    if !valid_id(id) { return http.Response.text(400, "Invalid ID") }
+    let dir = "$root/$id"
+    if std.sys.Fs.stat(dir)?.kind != .Dir { return http.Response.text(404, "Not found") }
+    if req.route_id == 2 { return http.Response.text(200, preview(dir)?) }
+    if req.route_id == 3 {
+        request_cancel(dir)?
+        return http.Response.text(202, "Requested")
+    }
+    http.Response.text(404, "Not found")
+}
+
+priv layer Dashboard(move root: str, move host: str, move token: str): http.App
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 0)?
+        b.add(.Get, "/attempts", 1)?
+        b.add(.Get, "/logs/{id}", 2)?
+        b.add(.Post, "/cancel/{id}", 3)?
+        b.add(.Post, "/demo", 4)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if req.header("Host") != .Some(host.clone()) { return http.Response.text(403, "Forbidden") }
+        if http.unmatched_response(req) is .Some(response) { return response }
+        if req.route_id == 0 {
+            return http.Response.text(200, PAGE.clone())
+                .with_content_type("text/html; charset=utf-8")
+                .with_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+                .with_header("Referrer-Policy", "no-referrer")
+        }
+        if req.header("Authorization") != .Some("Bearer $token") ||
+           (req.method() == .Post && req.header("Origin") != .Some("http://$host")) {
+            return http.Response.text(403, "Forbidden")
+        }
+        let reply = api(req, root) catch {
+            std.sys.IoError { kind: .NotFound, .. } => http.Response.text(404, "Attempt not found"),
+            std.sys.IoError { kind, .. } => http.Response.text(500, kind.message()),
+        }
+        reply.with_header("Cache-Control", "no-store").with_header("X-Content-Type-Options", "nosniff")
+    }
+}
+
+priv fn dashboard(root: str)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process }
+    fails { std.sys.IoError } {
+    let listener = http.listen(0)?
+    defer std.sys.Net.close_quiet(move listener)
+    let host = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+    let bytes = std.sys.Random.bytes(24) catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, "session credential"),
+    }
+    let token = std.enc.hex_str(bytes)
+    std.sys.Stdio.write_out("Marrow · open this private link locally (Ctrl-C to stop)\nhttp://$host/#$token\n")?
+    provide { Dashboard(root.clone(), move host, move token) } {
+        http.serve_on(listener, .{ max_conns: 16, config: .{ max_body: 0, idle_ms: 10000 } }, { _ => .Continue }) catch {
+            std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
+            _ => fail std.sys.io(.Invalid, "dashboard routes"),
+        }
+    }
+}

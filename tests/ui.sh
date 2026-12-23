@@ -1,0 +1,47 @@
+#!/bin/sh
+# Run the local HTTP boundary checks with curl and a private throwaway history.
+set -eu
+bin=${1:-./marrow}
+MARROW_HOME=$(mktemp -d)
+export MARROW_HOME
+"$bin" ui > "$MARROW_HOME/link" &
+server=$!
+cleanup() {
+    if [ -n "${id:-}" ]; then "$bin" cancel "$id" || :; fi
+    kill "$server" 2>/dev/null || :
+    wait "$server" 2>/dev/null || :
+    rm -rf "$MARROW_HOME"
+}
+trap cleanup EXIT
+i=0
+until grep -q '^http://127.0.0.1:' "$MARROW_HOME/link"; do
+    i=$((i + 1))
+    test "$i" -lt 50
+    sleep 0.1
+done
+link=$(grep '^http:' "$MARROW_HOME/link")
+base=${link%/#*}
+printf 'Authorization: Bearer %s\n' "${link#*#}" > "$MARROW_HOME/auth"
+request() {
+    curl -sS --noproxy '*' --max-time 5 -o "$MARROW_HOME/reply" -w '%{http_code}' "$@"
+}
+auth() { request -H "@$MARROW_HOME/auth" "$@"; }
+post() { auth -H "Origin: $base" -X POST "$@"; }
+
+test "$(request "$base/")" = 200
+grep -q 'Task monitor' "$MARROW_HOME/reply"
+test "$(request "$base/attempts")" = 403
+test "$(auth -H 'Host: example.org' "$base/attempts")" = 403
+test "$(auth -H 'Origin: https://example.org' -X POST "$base/demo")" = 403
+test "$(post "$base/demo")" = 201
+id=$(tr -d '"' < "$MARROW_HOME/reply")
+test "$(auth "$base/attempts")" = 200
+grep -q "$id" "$MARROW_HOME/reply"
+test "$(auth "$base/logs/not-an-id")" = 400
+test "$(auth "$base/logs/$id")" = 200
+test "$(post "$base/cancel/$id")" = 202
+code=0
+"$bin" attach "$id" >/dev/null || code=$?
+test "$code" = 130
+"$bin" status "$id" | grep -q cancelled
+printf 'Marrow management UI smoke test passed.\n'

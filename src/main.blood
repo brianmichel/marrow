@@ -4,6 +4,9 @@ priv const HELP: str = """
 Marrow · local task execution
 
   marrow run -- PROGRAM [ARG...]   Start a detached task and print its ID
+  marrow console                   Live console · select, preview and cancel
+  marrow ui                        Start a private local browser dashboard
+  marrow demo                      Start a 20-second example task
   marrow history                   List local attempts
   marrow status ID                 Show the last recorded state
   marrow inspect ID                Print the event record as JSON
@@ -47,8 +50,8 @@ priv fn root_dir() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoEr
     root
 }
 
-priv fn describe(id: str, record: Record) -> str {
-    let state = match (phase_of(record)) {
+priv fn state_name(record: Record) -> str {
+    match (phase_of(record)) {
         .Pending => "pending",
         .Running => "running",
         .Cancelling => "cancelling",
@@ -56,22 +59,30 @@ priv fn describe(id: str, record: Record) -> str {
         .Failed => "failed",
         .Cancelled => "cancelled",
     }
+}
+
+priv fn describe(id: str, record: Record) -> str {
+    let state = state_name(record)
     let code = if record.code is .Some(n) { "$n" } else { "-" }
     let gap = if state.len() < 8 { "\t\t" } else { "\t" }
     "$id\t$state$gap$code\t${std.json.encode(record.program)}\n"
 }
 
-priv fn history(root: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn attempt_ids(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let ids: Vec<str> = []
     for entry in std.sys.Fs.list(root)? {
-        if valid_id(entry.name) { ids.push(entry.name.clone()) }
+        if entry.kind == .Dir && valid_id(entry.name) && std.sys.Fs.exists("$root/${entry.name}/attempt.json")? {
+            ids.push(entry.name.clone())
+        }
     }
     ids.sort()
+    ids
+}
+
+priv fn history(root: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("ATTEMPT\t\t\t\tSTATE\t\tEXIT\tPROGRAM\n")?
-    for id in ids {
-        if std.sys.Fs.exists("$root/$id/attempt.json")? {
-            std.sys.Stdio.write_out(describe(id, load_record("$root/$id")?))?
-        }
+    for id in attempt_ids(root)? {
+        std.sys.Stdio.write_out(describe(id, load_record("$root/$id")?))?
     }
 }
 
@@ -94,14 +105,30 @@ priv fn output(dir: str, follow: bool) -> u8
 }
 
 priv fn cli(args: Vec<str>) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio,
+            std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Tty }
     fails { std.sys.IoError } {
     if args.is_empty() || args[0] == "--help" || args[0] == "help" {
         std.sys.Stdio.write_out(HELP)?
         return 0
     }
-    let root = root_dir()?
     let verb = args[0]
+    if verb == "__demo" && args.len() == 1 {
+        for i in 1..=20 {
+            std.sys.Stdio.write_out("Sample $i / 20   ·   ${std.sys.Clock.wall().ns} ns\n")?
+            std.sys.Clock.sleep(std.time.millis(1000))
+        }
+        return 0
+    }
+    let root = root_dir()?
+    if args.len() == 1 {
+        if verb == "console" { console(root)?; return 0 }
+        if verb == "ui" { dashboard(root)?; return 0 }
+        if verb == "demo" {
+            std.sys.Stdio.write_out("${demo(root)?}\n")?
+            return 0
+        }
+    }
     if verb == "run" && args.len() >= 3 && args[1] == "--" && !args[2].is_empty() {
         let id = submit(root, args.slice(2, args.len()))?
         std.sys.Stdio.write_out("$id\n")?
@@ -129,7 +156,7 @@ priv fn cli(args: Vec<str>) -> u8
                 return 0
             }
             if verb == "cancel" {
-                if load_record(dir)?.code is .None { std.sys.write_text("$dir/cancel", "")? }
+                request_cancel(dir)?
                 return 0
             }
         }

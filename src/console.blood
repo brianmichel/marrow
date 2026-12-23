@@ -1,0 +1,111 @@
+namespace marrow
+
+// Never let workload bytes become terminal commands or direction overrides.
+priv fn cells(text: str, width: u64) -> str {
+    let out = ""
+    let used: u64 = 0
+    for c in text.chars() {
+        if used >= width { break }
+        if c < 32 || (c >= 127 && c <= 159) || (c >= 8234 && c <= 8238) || (c >= 8294 && c <= 8297) {
+            out.push(" ")
+        } else {
+            std.text.push_scalar(mut out, c)
+        }
+        used += 1
+    }
+    out
+}
+
+priv fn color(state: str) -> str {
+    if state == "running" { return "\x1b[96m" }
+    if state == "succeeded" { return "\x1b[92m" }
+    if state == "failed" { return "\x1b[91m" }
+    "\x1b[93m"
+}
+
+priv fn draw_console(root: str, rows: Vec<AttemptRow>, at: u64, confirm: bool, size: std.sys.Winsize) -> str
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let w = size.cols.to_u64()
+    let h = size.rows.to_u64()
+    if w < 66 || h < 14 { return "\x1b[H\x1b[JMarrow · resize to at least 66 x 14, q quits" }
+    let active: u64 = 0
+    for row in rows { if row.record.code is .None { active += 1 } }
+    let frame = "\x1b[H\x1b[1;91m  // MARROW\x1b[0m    LOCAL    $active active   /   ${rows.len()} attempts\x1b[K\r\n\x1b[K\r\n"
+    if rows.is_empty() {
+        frame.push("  No attempts yet. Press d to start a 20-second demo.\x1b[K\r\n")
+    } else {
+        frame.push("\x1b[2m    ATTEMPT                        STATE        EXIT  PROGRAM\x1b[0m\x1b[K\r\n")
+        let capacity = (h - 6) / 2
+        let first = if at >= capacity { at + 1 - capacity } else { 0 }
+        for i in first..std.num.min(rows.len(), first + capacity) {
+            let row = rows[i]
+            let pad = std.text.repeat(" ", 31 - std.num.min(31, row.id.len()))
+            let gap = std.text.repeat(" ", 13 - row.state.len())
+            let code = if row.record.code is .Some(n) { "$n" } else { "-" }
+            let exit_pad = std.text.repeat(" ", 6 - code.len())
+            let prefix = if i == at { "\x1b[48;5;238m  > " } else { "    " }
+            frame.push("$prefix${cells(row.id, 31)}$pad${color(row.state)}${row.state}$gap\x1b[39m$code$exit_pad${cells(row.record.program, w - 55)}\x1b[K\x1b[0m\r\n")
+        }
+        let id = rows[at].id
+        frame.push("\x1b[K\r\n\x1b[1m  OUTPUT\x1b[0m   \x1b[2m$id  ·  last 16 KiB\x1b[0m\x1b[K\r\n")
+        let lines = preview("$root/$id")?.lines()
+        let count = std.num.min(lines.len(), h - capacity - 7)
+        for i in (lines.len() - count)..lines.len() {
+            frame.push("  ${cells(lines[i], w - 3)}\x1b[K\r\n")
+        }
+    }
+    frame.push("\x1b[J\x1b[$h;1H")
+    if confirm {
+        frame.push("\x1b[1;91m  Cancel ${rows[at].id}?  y yes   n no\x1b[0m")
+    } else {
+        frame.push("\x1b[2m  ↑↓ / jk  select    d  demo    c  cancel    q  quit\x1b[0m")
+    }
+    frame
+}
+
+priv fn console(root: str)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Poll, std.sys.Tty, std.sys.Process, std.sys.Clock }
+    fails { std.sys.IoError } {
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { return history(root)? }
+    let tty = std.sys.Fs.open("/dev/tty", .Read)?
+    defer std.sys.Fs.close_quiet(move tty)
+    let poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller) ?? ()
+    std.sys.Poll.register(mut poller, 0, .{ raw: 1 }, std.sys.Interest.of(.Readable))?
+    let mode = std.sys.Tty.raw_mode(tty)?
+    defer std.sys.Tty.restore(tty, mode) ?? ()
+    std.sys.Stdio.write_out("\x1b[?1049h\x1b[?25l\x1b[?7l")?
+    defer std.sys.Stdio.write_out("\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l") ?? ()
+    let selected = ""
+    let confirm = false
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        let rows = snapshot(root)?
+        let at: u64 = 0
+        for i in 0..rows.len() { if rows[i].id == selected { at = i; break } }
+        if rows.is_empty() || rows[at].id != selected {
+            confirm = false
+            selected = if rows.is_empty() { "" } else { rows[at].id.clone() }
+        }
+        std.sys.Stdio.write_out(draw_console(root, rows, at, confirm, std.sys.Tty.winsize(tty)?)?)?
+        if std.sys.Poll.wait(mut poller, mut events, .Some(800000000))? == 0 { continue }
+        let input = std.bytes.Bytes.new()
+        if std.sys.Stdio.read_in(mut input)? == 0 { break }
+        let key = input.into_str_lossy()
+        if key == "q" || key == "\x03" { break }
+        if confirm {
+            if key == "y" { request_cancel("$root/$selected")? }
+            confirm = false
+        } else if key == "d" {
+            selected = demo(root)?
+        } else if !rows.is_empty() {
+            if key == "c" && rows[at].record.code is .None { confirm = true }
+            if (key == "j" || key == "\x1b[B") && at + 1 < rows.len() { selected = rows[at + 1].id.clone() }
+            if (key == "k" || key == "\x1b[A") && at > 0 { selected = rows[at - 1].id.clone() }
+        }
+    }
+}
+
+test "console clips untrusted text without emitting escape sequences" {
+    assert cells("a\x1b[2J\nend", 6) == "a [2J "
+}

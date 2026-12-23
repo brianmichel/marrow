@@ -1,0 +1,244 @@
+namespace marrow
+
+priv const PAGE: str = """
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Marrow · Task monitor</title>
+<style>
+:root{--paper:#f7f6f1;--ink:#202322;--muted:#666b67;--rule:#d6d7ce;--red:#c53621;--hot:#ff603c;--green:#23724d;--mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 "Avenir Next","Segoe UI",sans-serif}
+button,input{color:inherit;font:inherit}button{cursor:pointer;border:1px solid var(--rule);background:transparent;padding:8px 14px;border-radius:6px;font-weight:600;transition:background .15s}
+button:hover{background:#e9e9e0}button:disabled{opacity:.55;cursor:default}button:focus-visible,input:focus-visible{outline:3px solid #3784bc;outline-offset:2px}
+header,.bar,.line,.actions,.filters{display:flex;align-items:center;gap:12px}header{border-bottom:1px solid var(--rule);padding:17px 4vw;justify-content:space-between}
+.brand{display:flex;align-items:center;gap:10px;font-size:24px;letter-spacing:-1px;font-weight:800}.brand svg{color:var(--red);width:32px}
+.label,#live,time,.state,code,.exit,.count,.events{font:12px/1.5 var(--mono)}.label{text-transform:uppercase;letter-spacing:1.2px;font-size:11px;color:var(--muted)}
+#live{color:var(--green)}#live:before,.state:before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;margin-right:7px}
+main{max-width:1580px;margin:auto;padding:34px 4vw}.bar{justify-content:space-between;flex-wrap:wrap}
+h1,h2,p{margin:0}h1{font-size:clamp(32px,4vw,52px);font-weight:600;line-height:1.12;letter-spacing:-.055em}h2{font-size:22px;letter-spacing:-.04em;overflow-wrap:anywhere}
+.primary{background:var(--ink);border-color:var(--ink);color:white}.primary:hover{background:#434842}.primary b{color:var(--hot);font-size:18px;margin-right:6px}
+#notice{color:var(--red);margin-top:12px;overflow-wrap:anywhere}#notice:empty{display:none}
+.grid{display:grid;grid-template-columns:minmax(0,1.12fr) minmax(0,1fr);gap:32px;margin-top:34px}
+section,aside{min-width:0}.filters{gap:4px;flex-wrap:wrap}.filters button{border:0;font-size:13px;padding:7px 10px;color:var(--muted)}.filters [aria-pressed=true]{background:#e5e6dc;color:var(--ink)}
+.count{margin-left:6px}input{width:100%;background:#fffefa;border:1px solid var(--rule);padding:10px 13px;border-radius:6px;margin:15px 0 12px}
+.row{display:grid;width:100%;grid-template-columns:minmax(0,1fr) 108px 72px;align-items:center;gap:8px;text-align:left;padding:15px 12px;border:0;border-bottom:1px solid var(--rule);border-radius:0;font-weight:500}
+.row[aria-pressed=true]{background:#fbe8de;box-shadow:inset 3px 0 var(--red)}
+.row strong,.row code{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.row code,time,.muted{color:var(--muted)}time{text-align:right}
+#list{overflow:auto;max-height:63vh}.heading{padding:6px 12px}.heading span:last-child{text-align:right}.state{color:var(--muted)}
+.succeeded{color:var(--green)}.running,.pending{color:#12648e}.failed,#live.offline{color:var(--red)}.cancelling{color:#8a5600}
+aside{background:#fffefa;border:1px solid var(--rule);border-radius:10px;align-self:start;overflow:hidden}.pad{padding:23px}
+#program{font:13px var(--mono);overflow-wrap:anywhere;margin:6px 0 14px;color:var(--muted)}
+.events{display:flex;gap:10px;flex-wrap:wrap;padding:15px 0;border-block:1px solid var(--rule);margin:18px 0;color:var(--muted)}.events b{color:var(--ink)}
+#cancel{color:var(--red);border-color:#efbdaf}.actions{flex-wrap:wrap;gap:8px;font-size:13px}
+.terminal{color:#e5ece5;background:#1c2221}.terminal .bar{padding:14px 20px;border-bottom:1px solid #38403d}.terminal .label{color:#bdc9bf}.terminal button{color:#ecf1e8;font-size:12px;border-color:#58605e;padding:4px 10px}.terminal button:hover{background:#353f3c}
+pre{height:clamp(190px,33vh,520px);margin:0;overflow:auto;padding:18px 20px;font:13px/1.65 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+.empty{padding:46px 24px;color:var(--muted);text-align:center}.empty h2{color:var(--ink);margin-bottom:8px}.empty code{display:block;margin:18px auto;color:var(--ink)}
+footer{padding:22px 0;border-top:1px solid var(--rule);margin-top:30px}
+[hidden]{display:none!important}
+@media(max-width:900px){.grid{grid-template-columns:1fr;gap:22px}#list{max-height:35vh}main{padding:24px 4vw}.pad{padding:18px}}
+@media(max-width:500px){.row{grid-template-columns:minmax(0,1fr) 88px 60px;padding-inline:7px}.state,time,.row code{font-size:11px}.filters button{padding:6px}.node{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+<header>
+<div class="brand"><svg viewBox="0 0 36 32" fill="currentColor" aria-hidden="true"><path d="M0 29 8 3h7L7 29zm11 0 8-26h7l-8 26zm11 0 8-26h6l-8 26z"/></svg>Marrow</div>
+<div class="line"><span class="label node">Local node</span><span id="live" role="status">Connecting</span></div>
+</header>
+<main>
+<div class="bar"><h1>Task monitor</h1><button class="primary" id="demo"><b>+</b> Run demo</button></div>
+<p id="notice" role="alert"></p>
+<p id="connection" role="status" class="muted"></p>
+<div class="grid">
+<section aria-label="Attempts">
+<div class="filters" id="filters" role="group" aria-label="Filter attempts"></div>
+<input id="search" type="search" placeholder="Find a program or attempt ID" aria-label="Find a program or attempt ID">
+<div class="row heading label"><span>Program / ID</span><span>State</span><span>Started</span></div>
+<div id="list"></div>
+<div id="empty" class="empty" hidden></div>
+</section>
+<aside aria-label="Selected attempt">
+<div id="intro" class="empty"><h2>Ready when you are.</h2><p>Run a 20-second demo here or submit a command from your terminal.</p><code>marrow run -- uname -a</code></div>
+<div id="detail" hidden>
+<div class="pad">
+<div class="bar"><span class="label">Attempt details</span><span id="phase" class="state"></span></div>
+<h2 id="title"></h2><p id="program"></p>
+<div class="bar"><code id="identity"></code><span id="exit" class="exit"></span></div>
+<div class="events" id="events"></div>
+<div class="actions"><button id="copy">Copy ID</button><button id="cancel">Cancel attempt</button><button id="back" hidden>Keep running</button></div>
+</div>
+<div class="terminal"><div class="bar"><span class="label">Output · last 16 KiB</span><button id="follow" aria-pressed="true">Pause tail</button></div><pre tabindex="0" id="output" aria-label="Attempt output"></pre></div>
+</div>
+</aside>
+</div>
+<footer class="bar label"><span>Marrow / Local execution</span><span id="updated"></span></footer>
+</main>
+<script>
+const el = id => document.getElementById(id)
+const token = location.hash.slice(1)
+let rows = [], selected = '', filter = 'All', confirming = '', paused = false, busy = false
+const groups = {
+  All: () => true,
+  Active: row => row.record.code == null,
+  Failed: row => row.state === 'failed',
+  Succeeded: row => row.state === 'succeeded',
+  Cancelled: row => row.state === 'cancelled'
+}
+const nameOf = row => row.record.program.split('/').pop() || row.record.program
+const started = id => new Date(Number(id.split('-')[0]) / 1000000)
+function node(tag, value, cls='') {
+  const n = document.createElement(tag)
+  n.textContent = value
+  n.className = cls
+  return n
+}
+async function api(path, method='GET') {
+  const r = await fetch(path, {method, cache:'no-store', headers:{Authorization:'Bearer '+token}, signal:AbortSignal.timeout(5000)})
+  if (!r.ok) throw Error(r.status === 403 ? 'Use the private link printed by marrow ui.' : await r.text())
+  return r
+}
+function disarm() {
+  confirming = ''
+  el('cancel').textContent = 'Cancel attempt'
+  el('back').hidden = true
+}
+function select(id) {
+  if (selected === id) return
+  disarm()
+  selected = id
+  paused = false
+  el('follow').textContent = 'Pause tail'
+  el('follow').setAttribute('aria-pressed','true')
+  el('output').textContent = ''
+}
+function render() {
+  for (const b of el('filters').children) {
+    b.setAttribute('aria-pressed',filter === b.value)
+    b.lastChild.textContent = rows.filter(groups[b.value]).length
+  }
+  const q = el('search').value.trim().toLowerCase()
+  const visible = rows.filter(r => groups[filter](r) && (r.id+' '+r.record.program).toLowerCase().includes(q))
+  if (!visible.some(r => r.id === selected)) select(visible[0]?.id || '')
+  const list = el('list')
+  const keep = new Set()
+  for (const [i,r] of visible.entries()) {
+    let b = document.getElementById('row-'+r.id)
+    if (!b) {
+      b = node('button','','row')
+      b.id = 'row-'+r.id
+      const info = node('span','')
+      info.append(node('strong',nameOf(r)),node('code',r.id))
+      const stamp = node('time',started(r.id).toLocaleTimeString([], {hour12:false}))
+      stamp.title = started(r.id).toLocaleString()
+      b.append(info,node('span',''),stamp)
+      b.onclick = () => { select(r.id); render(); tail() }
+    }
+    if (list.children[i] !== b) list.insertBefore(b,list.children[i] || null)
+    b.setAttribute('aria-pressed',r.id === selected)
+    b.children[1].textContent = r.state
+    b.children[1].className = 'state '+r.state
+    keep.add(b)
+  }
+  for (const b of [...list.children]) if (!keep.has(b)) b.remove()
+  el('empty').hidden = !!visible.length
+  el('empty').textContent = rows.length ? 'No matching attempts.' : 'No attempts on this node yet.'
+  el('intro').hidden = !!rows.length
+  el('intro').parentElement.hidden = rows.length > 0 && !selected
+  el('detail').hidden = !selected
+  if (!selected) return
+  const r = visible.find(r => r.id === selected)
+  el('title').textContent = nameOf(r)
+  el('program').textContent = r.record.program
+  el('phase').className = 'state '+r.state
+  el('phase').textContent = r.state
+  el('identity').textContent = r.id
+  el('exit').textContent = r.record.code == null ? 'No exit yet' : 'Exit '+r.record.code
+  el('events').replaceChildren(node('span','Pending'))
+  for (const e of r.record.events) el('events').append(node('span','→'),node('b',e))
+  el('cancel').hidden = r.record.code != null || r.state === 'cancelling'
+  if (el('cancel').hidden) disarm()
+}
+let generation = 0
+async function tail() {
+  if (paused || !selected) return
+  const id = selected, request = ++generation
+  try {
+    const value = await (await api('/logs/'+id)).text()
+    if (paused || id !== selected || request !== generation) return
+    const out = el('output')
+    out.textContent = value || 'No output yet.'
+    out.scrollTop = out.scrollHeight
+  } catch(e) {
+    if (id === selected && request === generation) el('output').textContent = 'Output unavailable: '+e.message
+  }
+}
+async function refresh() {
+  if (busy) return
+  busy = true
+  try {
+    rows = await (await api('/attempts')).json()
+    render()
+    el('updated').textContent = 'Updated '+new Date().toLocaleTimeString()
+    el('live').textContent = 'Live'
+    el('live').className = ''
+    el('connection').textContent = ''
+    await tail()
+  } catch(e) {
+    el('live').textContent = 'Offline'
+    el('live').className = 'offline'
+    el('connection').textContent = 'Refresh failed. Displayed records may be stale. '+e.message
+  } finally { busy = false }
+}
+for (const key of Object.keys(groups)) {
+  const b = node('button',key)
+  b.value = key
+  b.append(node('span','0','count'))
+  b.onclick = () => { filter = key; disarm(); render(); tail() }
+  el('filters').append(b)
+}
+el('search').oninput = () => { disarm(); render(); tail() }
+el('follow').onclick = () => {
+  paused = !paused
+  el('follow').setAttribute('aria-pressed',!paused)
+  el('follow').textContent = paused ? 'Resume tail' : 'Pause tail'
+  tail()
+}
+el('copy').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(selected)
+    el('copy').textContent = 'Copied'
+    setTimeout(() => el('copy').textContent = 'Copy ID',1200)
+  } catch { el('notice').textContent = 'Clipboard unavailable. Select the attempt ID above.' }
+}
+el('back').onclick = disarm
+el('cancel').onclick = async () => {
+  if (!selected) return
+  if (confirming !== selected) {
+    confirming = selected
+    el('cancel').textContent = 'Confirm cancellation'
+    el('back').hidden = false
+    return
+  }
+  const id = confirming
+  disarm()
+  el('notice').textContent = ''
+  try { await api('/cancel/'+id,'POST'); await refresh() }
+  catch(e) { el('notice').textContent = e.message }
+}
+el('demo').onclick = async () => {
+  el('demo').disabled = true
+  el('notice').textContent = ''
+  try {
+    const id = await (await api('/demo','POST')).json()
+    filter = 'All'
+    el('search').value = ''
+    select(id)
+    el('list').scrollTop = 0
+    await refresh()
+  } catch(e) { el('notice').textContent = e.message }
+  finally { el('demo').disabled = false }
+}
+refresh()
+setInterval(() => { if (!document.hidden) refresh() },1500)
+</script>
+</html>
+"""
