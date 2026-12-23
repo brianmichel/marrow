@@ -1,0 +1,70 @@
+namespace marrow
+
+@derive(Copy, Eq)
+priv struct SimTask {
+    priv generation: u8,
+    priv phase: Phase,
+    priv connected: bool,
+}
+
+@derive(Copy)
+priv enum Delivery {
+    Submit,
+    Disconnect,
+    Reconnect,
+    Retry,
+    Report { generation: u8, event: Event },
+}
+
+priv fn deliver(mut task: SimTask, message: Delivery) {
+    match (message) {
+        .Submit => {
+            if task.generation == 0 { task.generation = 1 }
+        },
+        .Disconnect => { task.connected = false },
+        .Reconnect => { task.connected = true },
+        .Retry => {
+            if task.phase == .Failed && task.generation == 1 {
+                task.generation = 2
+                task.phase = .Pending
+            }
+        },
+        .Report { generation, event } => {
+            if task.connected && generation == task.generation && generation != 0 {
+                task.phase = advance(task.phase, event)
+            }
+        },
+    }
+}
+
+priv fn recover(log: Vec<Delivery>, count: u64) -> SimTask {
+    let task = SimTask { generation: 0, phase: .Pending, connected: true }
+    for i in 0..count { deliver(mut task, log[i]) }
+    task
+}
+
+test "duplicate submit, partition and a stale result after retry survive replay" {
+    let log: Vec<Delivery> = [
+        .Submit,
+        .Report { generation: 1, event: .Start },
+        .Submit,
+        .Disconnect,
+        .Report { generation: 1, event: .Succeed },
+        .Retry,
+        .Reconnect,
+        .Report { generation: 1, event: .Fail },
+        .Retry,
+        .Report { generation: 2, event: .Start },
+        .Report { generation: 1, event: .Fail },
+        .Report { generation: 2, event: .Succeed },
+    ]
+    assert recover(log, 3) == recover(log, 2)
+    assert recover(log, 6).phase == .Running
+    assert recover(log, 11) == recover(log, 10)
+    for cut in 0..=log.len() {
+        let task = recover(log, cut)
+        for i in cut..log.len() { deliver(mut task, log[i]) }
+        assert task.generation == 2
+        assert task.phase == .Succeeded
+    }
+}
