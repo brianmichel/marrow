@@ -24,13 +24,13 @@ priv fn color(state: str) -> str {
 }
 
 priv fn draw_console(root: str, rows: Vec<AttemptRow>, at: u64, confirm: bool, size: std.sys.Winsize) -> str
-    needs { std.sys.Fs } fails { std.sys.IoError } {
+    needs { std.sys.Fs } {
     let w = size.cols.to_u64()
     let h = size.rows.to_u64()
     if w < 66 || h < 14 { return "\x1b[H\x1b[JMarrow · resize to at least 66 x 14, q quits" }
     let active: u64 = 0
     for row in rows { if row.record.code is .None { active += 1 } }
-    let frame = "\x1b[H\x1b[1;91m  // MARROW\x1b[0m    LOCAL    $active active   /   ${rows.len()} attempts\x1b[K\r\n\x1b[K\r\n"
+    let frame = "\x1b[H\x1b[1;91m  // MARROW\x1b[0m    LOCAL    $active open   /   ${rows.len()} attempts\x1b[K\r\n\x1b[K\r\n"
     if rows.is_empty() {
         frame.push("  No attempts yet. Press d to start a 20-second demo.\x1b[K\r\n")
     } else {
@@ -47,21 +47,87 @@ priv fn draw_console(root: str, rows: Vec<AttemptRow>, at: u64, confirm: bool, s
             frame.push("$prefix${cells(row.id, 31)}$pad${color(row.state)}${row.state}$gap\x1b[39m$code$exit_pad${cells(task_label(row.record), w - 55)}\x1b[K\x1b[0m\r\n")
         }
         let id = rows[at].id
+        let warning = rows[at].warning
+        if !warning.is_empty() { frame.push("\x1b[93m  ! $warning\x1b[0m") }
         frame.push("\x1b[K\r\n\x1b[1m  OUTPUT\x1b[0m   \x1b[2m$id  ·  last 16 KiB\x1b[0m\x1b[K\r\n")
-        let lines = preview("$root/$id")?.lines()
+        let output = preview("$root/$id") catch { std.sys.IoError { .. } => "Output unavailable. Check the log with marrow doctor." }
+        let lines = output.lines()
         let count = std.num.min(lines.len(), h - capacity - 7)
         for i in (lines.len() - count)..lines.len() {
             frame.push("  ${cells(lines[i], w - 3)}\x1b[K\r\n")
         }
     }
     frame.push("\x1b[J\x1b[$h;1H")
-    if !rows.is_empty() && rows[at].state == "unsupervised" {
-        frame.push("\x1b[91m  Supervisor lost · work may still be running    q  quit\x1b[0m")
-    } else if confirm {
+    if confirm {
         frame.push("\x1b[1;91m  Cancel ${rows[at].id}?  y yes   n no\x1b[0m")
     } else {
-        frame.push("\x1b[2m  ↑↓ / jk  select    d  demo    c  cancel    q  quit\x1b[0m")
+        let cancel = if !rows.is_empty() && can_request_cancel(rows[at]) { "   c cancel" } else { "" }
+        frame.push("\x1b[2m  ↑↓ / jk select   f fleet   d demo$cancel   q quit\x1b[0m")
     }
+    frame
+}
+
+priv fn can_request_cancel(row: AttemptRow) -> bool {
+    row.record.code is .None && row.state != "unsupervised" && row.state != "cancelling"
+}
+
+priv fn saved_age(view: FleetView, now_ms: i64) -> str {
+    if view.inventory == "invalid" { return "invalid inventory" }
+    if view.inventory == "absent" { return "no inventory" }
+    if view.observed_ms > now_ms { return "future timestamp" }
+    let seconds = (now_ms - view.observed_ms) / 1000
+    if seconds < 60 { return "saved ${seconds}s ago" }
+    if seconds < 3600 { return "saved ${seconds / 60}m ago" }
+    "saved ${seconds / 3600}h ago"
+}
+
+priv fn cap_text(n: u64) -> str { if n == 0 { "auto" } else { "$n" } }
+
+priv fn draw_fleet(view: FleetView, at: u64, now_ms: i64, size: std.sys.Winsize) -> str {
+    let w = size.cols.to_u64()
+    let h = size.rows.to_u64()
+    if w < 66 || h < 14 { return "\x1b[H\x1b[JMarrow · resize to at least 66 x 14, q quits" }
+    let frame = "\x1b[H\x1b[J\x1b[1;91m  // MARROW\x1b[0m    FLEET    ${view.nodes.len()} nodes  ·  ${saved_age(view, now_ms)}\r\n"
+    frame.push("  marrow health checks now  ·  marrow nodes saves a sample\r\n\r\n")
+    frame.push("\x1b[2m    NODE                NOW      SAVED          BUSY / SLOTS\x1b[0m\r\n")
+    let count = h - 10
+    let first = if at >= count { at + 1 - count } else { 0 }
+    for i in first..std.num.min(view.nodes.len(), first + count) {
+        let n = view.nodes[i]
+        let alias = cells(n.alias, 18)
+        let pad = std.text.repeat(" ", 20 - alias.len())
+        let policy = if n.drained { "drained" } else { "open   " }
+        let gap = std.text.repeat(" ", 15 - n.state.len())
+        let load = if n.capacity is .Some(c) { "${c.active}/${c.slots}" } else { "-" }
+        let tone = if n.state == "ready" { "\x1b[92m" } else { "\x1b[93m" }
+        let prefix = if i == at { "\x1b[48;5;238m  > " } else { "    " }
+        frame.push("$prefix$alias$pad$policy  $tone${n.state}$gap\x1b[39m$load\x1b[K\x1b[0m\r\n")
+    }
+    if view.nodes.is_empty() { frame.push("  No members. Use marrow join to register a node.\r\n") }
+    else {
+        let n = view.nodes[at]
+        frame.push("  ${cells(n.alias, w - 3)}\r\n")
+        if n.capacity is .Some(c) {
+            frame.push("  CPUs ${c.cpus}  ·  worker ${cap_text(c.ceiling)}  ·  controller ${cap_text(c.limit)}\r\n")
+            if c.storage is .Some(s) {
+                let left = s.remaining_bytes / 1048576
+                let held = s.reserved_bytes / 1048576
+                let pressure = if c.storage_blocked { "\x1b[93m! storage limit\x1b[0m" } else { "" }
+                frame.push("  Budget: $left MiB left, $held MiB reserved  $pressure\r\n")
+            } else { frame.push("  No saved storage sample.\r\n") }
+        } else { frame.push("  No saved capacity. Check the worker with marrow health.\r\n") }
+    }
+    let pending: u64 = 0
+    let newest = ""
+    for entry in view.placements {
+        if !entry.acknowledged {
+            if pending == 0 { newest = entry.id.clone() }
+            pending += 1
+        }
+    }
+    frame.push("\x1b[${h - 2};1H  Recent placements: $pending unconfirmed, ${view.unreadable} unreadable\r\n")
+    if pending > 0 { frame.push("\x1b[93m  marrow doctor $newest\x1b[0m") }
+    frame.push("\x1b[$h;1H\x1b[2m  ↑↓ / jk select   f tasks   q quit   ·   read only\x1b[0m")
     frame
 }
 
@@ -80,29 +146,53 @@ priv fn console(root: str)
     defer std.sys.Stdio.write_out("\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l") ?? ()
     let selected = ""
     let confirm = false
+    let fleet = false
+    let member: u64 = 0
     let events: Vec<std.sys.PollEvent> = []
     loop {
-        let rows = snapshot(root)?
+        let failed = false
+        let rows: Vec<AttemptRow> = if fleet { [] } else {
+            snapshot(root) catch { std.sys.IoError { .. } => { failed = true; [] } }
+        }
+        let size = std.sys.Tty.winsize(tty)?
         let at: u64 = 0
         for i in 0..rows.len() { if rows[i].id == selected { at = i; break } }
-        if rows.is_empty() || rows[at].id != selected {
+        if !fleet && !failed && (rows.is_empty() || rows[at].id != selected) {
             confirm = false
             selected = if rows.is_empty() { "" } else { rows[at].id.clone() }
         }
-        if !rows.is_empty() && rows[at].state == "unsupervised" { confirm = false }
-        std.sys.Stdio.write_out(draw_console(root, rows, at, confirm, std.sys.Tty.winsize(tty)?)?)?
+        let blocked = failed || size.cols < 66 || size.rows < 14
+        if blocked || (!rows.is_empty() && !can_request_cancel(rows[at])) { confirm = false }
+        let last: u64 = 0
+        if fleet {
+            let data = try fleet_view(root)
+            if data is .Ok(view) {
+                last = view.nodes.len().saturating_sub(1)
+                member = std.num.min(member, last)
+                std.sys.Stdio.write_out(draw_fleet(view, member, std.sys.Clock.wall().ns / 1000000, size))?
+            } else { std.sys.Stdio.write_out("\x1b[H\x1b[JCannot read fleet. Check local records.  f tasks   q quit")? }
+        } else if failed {
+            std.sys.Stdio.write_out("\x1b[H\x1b[JCannot read attempts. Run marrow doctor.  f fleet   q quit")?
+        } else { std.sys.Stdio.write_out(draw_console(root, rows, at, confirm, size))? }
         if std.sys.Poll.wait(mut poller, mut events, .Some(800000000))? == 0 { continue }
         let input = std.bytes.Bytes.new()
         if std.sys.Stdio.read_in(mut input)? == 0 { break }
         let key = input.into_str_lossy()
         if key == "q" || key == "\x03" { break }
+        if key == "f" { fleet = !fleet; confirm = false; continue }
+        if blocked { continue }
+        if fleet {
+            if (key == "j" || key == "\x1b[B") && member < last { member += 1 }
+            if (key == "k" || key == "\x1b[A") && member > 0 { member -= 1 }
+            continue
+        }
         if confirm {
             if key == "y" { request_cancel("$root/$selected")? }
             confirm = false
         } else if key == "d" {
             selected = demo(root)?
         } else if !rows.is_empty() {
-            if key == "c" && rows[at].state != "unsupervised" && rows[at].record.code is .None { confirm = true }
+            if key == "c" && can_request_cancel(rows[at]) { confirm = true }
             if (key == "j" || key == "\x1b[B") && at + 1 < rows.len() { selected = rows[at + 1].id.clone() }
             if (key == "k" || key == "\x1b[A") && at > 0 { selected = rows[at - 1].id.clone() }
         }

@@ -38,7 +38,7 @@ priv fn health_sample(row: Candidate, observed_ms: i64, issue: str) -> HealthSam
     HealthSample { observed_ms, state: move state, active: .Some(offer.active), slots: .Some(row.slots) }
 }
 
-priv fn last_sample(saved: Inventory, member: Member) -> Option<HealthSample> {
+priv fn saved_candidate(saved: Inventory, member: Member) -> Option<Candidate> {
     for row in saved.nodes {
         let old = row.member
         if old.alias != member.alias || old.target != member.target || old.identity != member.identity { continue }
@@ -46,11 +46,16 @@ priv fn last_sample(saved: Inventory, member: Member) -> Option<HealthSample> {
             // A plan's program and inputs are not requirements for a health check.
             let basic = offer.clone()
             basic.executable = true
-            return .Some(health_sample(evaluate(old, basic, [], Workspace {}), saved.observed_ms, ""))
+            return .Some(evaluate(old, basic, [], Workspace {}))
         }
-        return .Some(health_sample(row, saved.observed_ms, ""))
+        return .Some(row.clone())
     }
     .None
+}
+
+priv fn last_sample(saved: Inventory, member: Member) -> Option<HealthSample> {
+    let .Some(row) = saved_candidate(saved, member) else { return .None }
+    .Some(health_sample(row, saved.observed_ms, ""))
 }
 
 priv fn health_exit(report: FleetHealth) -> u8 {

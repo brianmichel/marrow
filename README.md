@@ -196,8 +196,9 @@ was produced, not that the work succeeded. A new submission can repeat effects.
 ```
 
 Press **d** to start a real 20-second sample. Use **↑/↓** or **k/j** to select
-an attempt, **c** then **y** to cancel it, and **q** to leave. Use a terminal
-at least 66 columns by 14 rows. Redirected output falls back to `history`.
+an attempt, **c** then **y** to request cancellation, **f** to toggle the
+read-only fleet view and **q** to leave. Use a terminal at least 66 columns by
+14 rows. Redirected output falls back to `history`.
 
 In another terminal, with the same `MARROW_HOME`:
 
@@ -210,10 +211,19 @@ ID, then **↑/↓** or **j/k** to navigate. Filter by state, inspect events or 
 pause and copy output, start a demo or cancel an attempt. The outcome strip
 shows up to 32 recent attempts, newest on the right. Both monitors preview
 the last 16 KiB; `logs` prints the full retained log.
-In the browser, switch to **Fleet** for the last observed inventory and the
-32 latest placement decisions. Expand one to see why each node was selected
-or rejected. Run `./marrow nodes` to refresh observations. The **Tasks** tab
-and terminal console show local attempts. Neither monitor must stay open.
+
+Press **f** in the browser for **Fleet**. Use the same navigation keys and
+**Enter** to expand a node or one of the last 32 placement decisions. Press
+**t** for local tasks. Neither monitor must stay open.
+
+**Fleet reads saved data only.** Compare current drain policy with the state,
+busy slots, CPU budget, worker limit, controller cap and attempt space **at the
+last sample**. A node can have been ready then and be drained now. The local
+connection light does not mean a worker is online. Run `./marrow health` in a
+terminal to check now or `./marrow nodes` to save a new sample. Investigate
+unconfirmed placements with `./marrow doctor ID` before resubmitting. Monitor
+cancellation only requests a stop; [startup recovery](#submit-your-own-command)
+requires the CLI.
 
 The [dashboard](docs/specifications/monitor.md) and all assets ship inside the
 binary. It listens on a random port on `127.0.0.1`. Anyone with the link and
@@ -357,6 +367,8 @@ mise exec -- blood lint src/*.blood
 sh tests/smoke.sh ./marrow
 sh tests/supervision.sh ./marrow  # kills only its own throwaway supervisor
 sh tests/ui.sh ./marrow  # requires curl
+python3 tests/console.py # local pseudo-terminal
+node tests/browser.mjs   # optional headless Chrome drill; set CHROME to the executable outside macOS
 python3 tests/submissions.py  # concurrent clients and lost responses
 python3 tests/recovery.py     # legacy controller upgrade and isolated replay
 python3 tests/transport.py    # SSH policy, reply limits and concurrent probes; requires two CPUs

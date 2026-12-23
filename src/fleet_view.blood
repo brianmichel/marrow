@@ -1,34 +1,139 @@
 namespace marrow
 
+// Only display data crosses the browser boundary, never full offers, pins or receipts.
 @derive(std.Json)
-priv struct FleetView {
-    pub inventory: Inventory,
-    pub placements: Vec<Receipt>,
+priv struct SavedCapacity {
+    pub host: str,
+    pub capabilities: Vec<str>,
+    pub active: u64,
+    pub slots: u64,
+    pub cpus: u64,
+    pub ceiling: u64,
+    pub limit: u64,
+    pub storage: Option<Storage>,
+    pub storage_blocked: bool,
 }
 
-// A browser request never probes a target, forwards credentials or triggers a placement.
+@derive(std.Json)
+priv struct MemberView {
+    pub alias: str,
+    pub target: str,
+    pub drained: bool,
+    pub limit: u64,
+    pub state: str = "not sampled",
+    pub capacity: Option<SavedCapacity> = .None,
+}
+
+@derive(std.Json)
+priv struct CandidateView {
+    pub alias: str,
+    pub reason: str,
+    pub active: Option<u64> = .None,
+    pub slots: u64 = 0,
+    pub missing_bytes: u64 = 0,
+}
+
+@derive(std.Json)
+priv struct PlacementView {
+    pub id: str,
+    pub title: str,
+    pub selected: str,
+    pub acknowledged: bool,
+    pub transferred: u64,
+    pub policy: str,
+    pub requirements: Vec<str>,
+    pub workspace: Workspace,
+    pub candidates: Vec<CandidateView> = [],
+}
+
+@derive(std.Json)
+priv struct FleetView {
+    pub version: u8 = 1,
+    pub inventory: str = "absent",
+    pub observed_ms: i64 = 0,
+    pub nodes: Vec<MemberView> = [],
+    pub placements: Vec<PlacementView> = [],
+    pub unreadable: u64 = 0,
+}
+
+priv fn member_view(member: Member, saved: Inventory) -> MemberView {
+    let view = MemberView { alias: member.alias.clone(), target: member.target.clone(), drained: member.drained, limit: member.limit }
+    let .Some(row) = saved_candidate(saved, member) else { return view }
+    let sample = health_sample(row, saved.observed_ms, "")
+    view.state = sample.state.clone()
+    if sample.active is .Some(active) && row.offer is .Some(offer) {
+        let blocked = offer.storage is .Some(s) && !storage_fits(s, workspace_floor(Workspace {}))
+        view.capacity = .Some(SavedCapacity { host: offer.host.clone(), capabilities: offer.capabilities.clone(),
+            active, slots: row.slots, cpus: offer.cpus, ceiling: offer.ceiling, limit: row.member.limit,
+            storage: offer.storage, storage_blocked: blocked })
+    }
+    view
+}
+
+priv fn placement_view(root: str, id: str) -> PlacementView needs { std.sys.Fs } fails { std.sys.IoError } {
+    let left = MAX_BLOB
+    let entry = source_record<Receipt>("$root/placements/$id.json", mut left)?
+    if entry.id != id || !valid_decision(entry) { fail std.sys.io(.Invalid, id) }
+    let plan = entry.plan
+    let .Some(winner) = plan.selected else { fail std.sys.io(.Invalid, id) }
+    let view = PlacementView { id: id.clone(), title: entry.name.clone() ?? entry.program.clone(), selected: winner.alias.clone(),
+        acknowledged: entry.acknowledged, transferred: entry.transferred, policy: plan.policy.clone(),
+        requirements: plan.requirements.clone(), workspace: plan.workspace.clone() }
+    for row in plan.candidates {
+        let candidate = CandidateView { alias: row.member.alias.clone(), reason: row.reason.clone() }
+        if row.reason == "eligible" && row.offer is .Some(offer) {
+            candidate.active = .Some(offer.active)
+            candidate.slots = row.slots
+            candidate.missing_bytes = row.missing_bytes
+        }
+        view.candidates.push(move candidate)
+    }
+    view
+}
+
 priv fn fleet_view(root: str) -> FleetView needs { std.sys.Fs } fails { std.sys.IoError } {
-    let path = "$root/inventory.json"
-    let saved = if std.sys.Fs.exists(path)? { read_json<Inventory>(path)? } else { Inventory { observed_ms: 0, nodes: [] } }
-    if saved.version != 1 { fail std.sys.io(.Invalid, path) }
-    let nodes: Vec<Candidate> = []
-    for member in roster(root)?.members {
-        let row = Candidate { member: member.clone(), reason: if member.drained { "drained" } else { "not probed" } }
-        for previous in saved.nodes {
-            if previous.member.identity == member.identity && previous.member.target == member.target {
-                if previous.offer is .Some(offer) {
-                    let current = offer.clone()
-                    current.executable = true
-                    row = evaluate(member, current, [], Workspace {})
-                } else { row.reason = "unavailable" }
+    let view = FleetView {}
+    let left = MAX_BLOB
+    let roster_path = "$root/fleet.json"
+    let state = if std.sys.Fs.exists(roster_path)? { source_record<Roster>(roster_path, mut left)? } else { Roster { members: [] } }
+    if state.version != 1 || !valid_grants(state.members) { fail std.sys.io(.Invalid, roster_path) }
+    let saved = health_inventory("$root/inventory.json") catch {
+        std.sys.IoError { kind, .. } => {
+            if kind != .NotFound { view.inventory = "invalid" }
+            Inventory { observed_ms: 0, nodes: [] }
+        },
+    }
+    if saved.observed_ms > 0 { view.inventory = "ok"; view.observed_ms = saved.observed_ms }
+    for member in state.members { view.nodes.push(member_view(member, saved)) }
+    for id in placement_ids(root)? {
+        if view.placements.len() + view.unreadable == 32 { break }
+        let entry = placement_view(root, id) catch { std.sys.IoError { .. } => { view.unreadable += 1; continue } }
+        view.placements.push(move entry)
+    }
+    view
+}
+
+test "fleet view: storage pressure survives drain and overload, but mismatched offers expose no capacity" {
+    for drained in [false, true] {
+        let member = Member { alias: "lab", target: "local", identity: "pin", drained, limit: 3 }
+        for active in 1..4 {
+            for identity in ["pin", "other"] {
+                for blocked in [false, true] {
+                    let storage = storage_report(if blocked { ATTEMPT_BUDGET } else { 0 }, 0)
+                    let offer = Offer { identity: identity.clone(), host: "worker", cpus: 4, ceiling: 2,
+                        capabilities: [], active, storage: .Some(storage), executable: false }
+                    let saved = Inventory { observed_ms: 1, nodes: [evaluate(member, offer, [], Workspace {})] }
+                    let view = member_view(member, saved)
+                    let expected = if identity != "pin" { "replaced" } else if drained { "drained" }
+                        else if active >= 2 { "full" } else if blocked { "storage_limit" } else { "ready" }
+                    assert view.state == expected && view.drained == drained
+                    if identity != "pin" { assert view.capacity is .None }
+                    else {
+                        assert view.capacity is .Some(c) && c.slots == 2 && c.active == active &&
+                            c.cpus == 4 && c.ceiling == 2 && c.limit == 3 && c.storage_blocked == blocked
+                    }
+                }
             }
         }
-        nodes.push(move row)
     }
-    let placements: Vec<Receipt> = []
-    for id in placement_ids(root)? {
-        if placements.len() == 32 { break }
-        placements.push(receipt(root, id)?)
-    }
-    FleetView { inventory: Inventory { observed_ms: saved.observed_ms, nodes: move nodes }, placements: move placements }
 }

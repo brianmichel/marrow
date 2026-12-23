@@ -12,7 +12,7 @@ protocol or runtime require rerunning relevant checks.
 | Replicated control | [Authority boundary](adr/0002-fleet-authority.md), [fixed-quorum core and models](#replicated-control-models) | Verify configuration changes and broader message schedules; implement and test durable state, snapshot installation and target fencing before HA claims |
 | Execution and storage | [Verified transfer](specifications/fleet.md), [bounded logs and objects](#bounded-logs-and-objects), [attempt storage admission](#attempt-storage-admission), [dispatch faults](#dispatch-sync-cuts) | Isolation, native free-space checks, enforced workspace limits, retention that preserves live attempts and submission bindings, real volume exhaustion and recovery |
 | Identity and delegation | Pinned node and dispatch IDs, loopback access controls, [bounded lab transport](#control-exchanges) | Reviewed post-quantum authentication and transport, enrollment, revocation and least-authority agent grants; never substitute random tags for authentication |
-| Operations | Local CLI, [fleet health](#fleet-health), [diagnosis](#read-only-diagnosis) and [dashboard](specifications/monitor.md) | Longer fleet monitoring under load, clean upgrade/rollback and recovery drills |
+| Operations | Local CLI, [fleet health](#fleet-health), [diagnosis](#read-only-diagnosis) and [monitor checks](#saved-fleet-monitors) | Longer fleet monitoring under load, clean upgrade/rollback and recovery drills |
 | Release and performance | [Local release checks](#local-release-candidates), [bounded CLI and scheduling measurements](evidence/budgets.md), [three-platform fault drill](evidence/soak.md) | Native x86-64 evidence, independent reproducibility, authenticated provenance, sustained fault and load runs against [budgets](architecture.md) |
 
 ## Release review — 2026-12-23
@@ -79,6 +79,47 @@ access. Its output identifies the exact binaries tested. Use disposable state;
 never corrupt, stop or replace an operator's nodes to exercise a failure path.
 Do not report skipped gates as passing. Record the platform, workload, failure
 injection, expected result, observed result and remaining limits for each drill.
+
+## Saved fleet monitors
+
+2026-12-23, Blood 0.0.19. [View contract and failure assumptions](specifications/monitor.md#saved-fleet-and-pressure-signals).
+The minimum checks passed, including `python3 -u tests/fleet.py --build`
+(201.1 s). All 45 native tests passed on macOS 27.2.1 ARM64 and disposable
+Ubuntu 24.04 ARM64; Linux x86-64 was **translated**.
+
+- [Fleet projection](../src/fleet_view.blood): 24 combinations of drain,
+  one to three busy slots against two, storage pressure and matching or
+  mismatched identity. Mismatches withheld load. Pressure remained visible
+  even when full or drained. [Eight roster cases](../src/health_tests.blood)
+  compared the monitor to saved health; only the exact alias, target and pin
+  retained the original limits. [Seven exit-125 cases](../src/monitor.blood)
+  distinguished all six capture and collection issues from an ordinary exit.
+- On both ARM64 platforms [HTTP checks](../tests/ui.sh) exercised a real
+  keyed local placement, then drain. Saved state stayed ready. Neither the
+  test argument, key nor 48-hex tags appeared in either JSON view. A FIFO
+  inventory and one broken receipt withheld capacity and counted one
+  unreadable decision without hiding the good one. Known supervisor loss
+  still blocked browser cancellation.
+- On Mac, `python3 tests/console.py` used a [66 × 14 pseudo-terminal](../tests/console.py).
+  Switching to Fleet disarmed a cancellation, ignored demo there and returned
+  to the same selected attempt. Log pressure, escaped terminal controls,
+  current drain vs saved load and an unreadable local record were visible.
+  No additional attempt, cancellation or change to fixture contents or mtimes.
+- Repeat the [browser drill](../tests/browser.mjs) from the checkout after
+  building: `node tests/browser.mjs "$(mktemp -d)/shots"` (optional new
+  screenshot directory; omit the argument to skip capture). Node 26.15.1,
+  headless Chrome 159.0.8154.113 over a pipe in a fresh profile. Reviewed
+  synthetic desktop (1280 × 900), mobile (390 × 844) and narrow task
+  (320 × 700) captures. A five-node fixture showed over-capacity load,
+  a missing offer, storage pressure and a new drain. Tested search and row
+  navigation, touch disclosure, literal log markup, unconfirmed work,
+  focus across an invalid sample, stale warning on a bad roster and recovery.
+  The page cleared the launch fragment. Neither transport shim was invoked.
+
+Saved observations can be arbitrarily old. Not a physical phone, screen
+reader, clipboard or browser-history audit, secret scanner, hostile input
+test or sustained large-history run. Workload output and operator labels can
+still disclose sensitive information. Production remains on hold.
 
 ## Fleet health
 

@@ -6,6 +6,7 @@ priv struct AttemptRow {
     pub state: str,
     pub record: Record,
     pub issue: str = "",
+    pub warning: str = "",
 }
 
 @derive(Copy, Eq)
@@ -42,12 +43,36 @@ priv fn observe_attempt(dir: str, id: str) -> AttemptRow needs { std.sys.Fs } fa
     observed_row(id, load_record(dir)?, .Released)
 }
 
+// Kept short enough for the minimum console width. Never infer a cause from exit 125.
+priv fn monitor_warning(row: AttemptRow) -> str {
+    match (row.issue) {
+        "unclaimed" => return "Not claimed yet. If startup stalls, run marrow doctor.",
+        "missing_lock" => return "Supervisor lock missing. Check the node before retrying.",
+        "supervisor_lost" => {
+            if row.record.events.is_empty() { return "Supervisor lost before recorded Start. Run marrow doctor." }
+            return "Supervisor lost. Check the node for surviving work."
+        },
+        _ => (),
+    }
+    match (row.record.issue) {
+        "log_limit" => "Log stopped at 8 MiB. Check effects and reduce output.",
+        "log_io" => "Log may be incomplete. Check worker storage and permissions.",
+        "log_no_space" => "Log may be incomplete. Check free space on the worker.",
+        "artifact_limit" => "Artifact budget reached. Check the worker's object store.",
+        "artifact_no_space" => "Outputs could not be saved. Check free space on the worker.",
+        "collection_failed" => "Output collection failed. Check declared files on the worker.",
+        _ => "",
+    }
+}
+
 priv fn snapshot(root: str) -> Vec<AttemptRow> needs { std.sys.Fs } fails { std.sys.IoError } {
     let ids = attempt_ids(root)?
     ids.reverse()
     let rows: Vec<AttemptRow> = []
     for id in ids {
-        rows.push(observe_attempt("$root/$id", id)?)
+        let row = observe_attempt("$root/$id", id)?
+        row.warning = monitor_warning(row)
+        rows.push(move row)
     }
     rows
 }
@@ -95,5 +120,14 @@ test "supervision evidence cannot invent an outcome or hide a terminal report" {
             else { assert row.state == "unsupervised" }
             assert row.record.events == records[i].events && row.record.code == records[i].code
         }
+    }
+}
+
+test "monitor: distinguish capture and collection failures from ordinary exit 125" {
+    for issue in ["", "log_limit", "log_io", "log_no_space", "artifact_limit", "artifact_no_space", "collection_failed"] {
+        let record = Record { version: 3, program: "sh", events: [.Start, .Fail], code: .Some(125), issue: issue.clone() }
+        let row = observed_row("1-1", record, .Released)
+        let warning = monitor_warning(row)
+        assert row.state == "failed" && warning.is_empty() == issue.is_empty() && warning.len() <= 62
     }
 }

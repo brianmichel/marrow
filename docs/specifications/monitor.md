@@ -1,6 +1,6 @@
 # Local console and management UI
 
-Both monitors read version 1 and 2 records in newest-first order and derive phase
+Both monitors read version 1–3 records in newest-first order and derive phase
 from events. A refresh never changes a selection by position: actions target
 the exact ID the operator confirmed. Read failures must not look like successful
 completion. Output is untrusted text, not terminal control codes or markup.
@@ -14,10 +14,37 @@ The launch link carries the credential in the fragment; treat it as sensitive.
 Stopping the server revokes it. This is a trusted single-user local tool, not
 a cluster API or a substitute for remote authentication.
 
-The authenticated `GET /fleet` route reads local membership, the last saved
-probe results and up to 32 placement receipts. It never contacts a target.
-An accepted placement means the target acknowledged dispatch, not that the
-command succeeded. Task controls operate only on local attempts.
+## Saved fleet and pressure signals
+
+The authenticated `GET /fleet` route and console fleet view read local files
+only. No probes, transport, enrollment, reconciliation or policy changes, even
+for a local member. Commands shown are for the operator's terminal. The page
+connection indicator is about the local dashboard, **not** fleet health.
+
+- Return a view (v1), never serialize a receipt, offer or registration into the
+  browser response. Show aliases, endpoint and policy, saved capacity, and
+  decision explanations, not identity or dispatch tags, submission bindings,
+  credentials, environment or argument vectors. As elsewhere, assume non-secret
+  labels, programs, host and file metadata. Log previews can contain sensitive
+  workload output and are not redacted.
+- Read the current roster and use [health's saved sample rules](fleet.md#pinned-inventory-and-health),
+  including alias/endpoint/pin match, batch time, empty managed task and the
+  policy **at observation**. Keep today's drain flag separate. No extrapolation
+  from missing evidence. Show saved active/slots even above capacity; distinguish
+  CPU budget, worker and controller caps, and logical attempt budget (charged,
+  reserved and remaining, not volume space). Missing legacy storage stays
+  unknown. Report insufficient storage even when drain or load takes priority.
+- Missing inventory is not a failed probe. Invalid inventory withholds samples
+  but not the roster or placements. Report unreadable receipts among the newest
+  32 IDs, not as accepted or unconfirmed. Acceptance is acknowledgement, not
+  success; unconfirmed work may already have effects. Check the original ID,
+  never suggest retrying. Validate before projecting. Assume trusted intact
+  private files and atomic replacement; reads can straddle changes, clocks can
+  move, and a failed refresh can leave stale data. No new persistence format.
+- Surface [v3 capture and collection issues](local.md#bounded-capture) separately
+  from command exit 125. Unknown supervision and lost claims are not outcomes.
+  Neither UI performs startup recovery: local cancellation remains marker-only.
+  The console fleet view has no task actions; switching views clears confirmation.
 
 Display [supervisor loss](local.md#supervisor-loss) as `unsupervised`, not a
 terminal state. Before claim or without lock evidence display `unknown` rather
