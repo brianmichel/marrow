@@ -1,0 +1,88 @@
+# Replicated control: safety experiment 1
+
+**Test protocol only.** No server, new CLI command, disk format or upgrade
+path. [Fleet membership](../adr/0002-fleet-authority.md) still grants no vote.
+This checks two small parts of a possible Raft design, not Raft or failover.
+
+## Failure and trust boundary
+
+Assume one operator-created cluster ID, authenticated, non-Byzantine members,
+unique stable identities and intact local storage. Bootstrap **once** on an
+explicitly fresh home with one voter A. Persist identity and configuration
+before voting. Restart in that configuration, never bootstrap from absence,
+timeout or an unreadable record. Lost media, a rolled-back home or an unknown
+version requires operator recovery, not a new election from empty history.
+A crash loses leadership and outstanding replies; term, vote and log survive.
+A failed durability barrier earns no reply; stop that voter on ambiguous I/O.
+A lost reply is not a negative result. No clock, lease expiry or progress bound.
+
+Joining, leaving, sleeping or draining an execution target does not change
+quorum. A target can execute a committed grant but cannot vote, originate a
+control entry, elect itself or replace missing voters. A future voting change
+needs caught-up authenticated replicas and a separately verified transition
+requiring both old and new majorities. The three-voter case below **starts**
+with A, B and C already configured; it is not a transition from one. Loss of
+A alone in the first case, or any two voters in the second, stops new grants.
+Keep existing work and key bindings; never infer failure or migrate from silence.
+
+## What a commit means
+
+Order versioned control entries by index, with a term and cluster identity.
+Replicate voting configuration, execution membership and policy revisions,
+intent and submission fingerprints, placement explanation and pinned attempt
+and dispatch identities, execution grants, cancellation and lifecycle evidence.
+Use only non-secret metadata. Raw arguments, credentials, live probes, log
+bytes, workspaces, artifacts and checkpoints are not consensus entries. Commit
+references (digest, size, retention policy) where needed, not a claim that the
+bytes remain available. Verify bytes separately. Losing a cache or a log must
+not rewrite a placement, turn success into failure or authorize a retry.
+
+Commit before acknowledging or dispatching; replay only the committed prefix,
+in order, with no external effects. A new leader must establish current-term
+commitment before issuing authority based on inherited history. An old leader's
+local role, a previously collected majority or a responding target is not
+fresh authority. A target must require authenticated evidence of a committed
+grant, durably fence lower observed terms and deduplicate by attempt and
+dispatch identity. A partitioned target cannot know the latest term: an
+already sent valid grant may still execute. Term changes neither revoke such
+work nor authorize a second launch. Reconcile late evidence against the
+original identity through the current leader. No exactly-once effects.
+
+## Finite cuts
+
+1. **Election and replication.** Start with empty durable logs, term zero.
+   In term 1 A can campaign; in term 2 A or B can campaign. C votes only;
+   passive T never votes. Each campaign needs a higher local term, a durable
+   self-vote and a strict configured majority. Advance term and clear the old
+   vote and role even on a denied higher-term request. Grant at most one vote
+   per term, only to a log at least as current by last term then length.
+   Restart one voter at any boundary, discarding its role but not its vote.
+
+   A round delivers to the initiator and any subset of the others; omissions
+   model loss, sleep or partition and can change every round. In a round
+   process affirmative replies before higher-term refusals; the latter also
+   depose the sender. No delayed packets within a round. An elected leader
+   appends locally and sends its full bounded history. Reject lower terms;
+   otherwise replace a conflicting suffix, retaining matching entries. Term 1
+   proposes binding X. Term 2 proposes conflicting Y if empty, otherwise
+   retains X and appends a term-2 barrier. Repetition resends the same history.
+   Minority writes survive, but only a fresh durable majority for that
+   current-term history certifies its prefix. Track this fact even if the
+   client never receives the reply. A certificate must not regress, change a
+   binding or come from a stale minority after a newer majority. No follower
+   reads, commit-index propagation, snapshots, concurrent RPCs or liveness.
+
+2. **Committed replay.** Separately assume correct commit evidence. One key,
+   one passive destination, two possible placements X and Y. Model version 1
+   entries with consecutive one-based indices: bind X in term 1 or Y in term
+   2; optionally fence inherited X in term 2; finish the bound attempt through
+   the current term only. Reject gaps, duplicates at the next index, conflicting
+   bindings, unknown versions, stale writers and foreign results. Only an
+   identical already-applied entry at its original index is a replay. Restart
+   rebuilds from the committed prefix, never the speculative tail. This is
+   metadata reduction, not target-side enforcement or a storage implementation.
+
+Use exhaustive finite exploration and an independent oracle for each cut.
+Report named action traces on disagreement and keep counterexamples as
+executable regression sequences. These cuts do not verify their composition,
+the evidence transport, media barriers, membership changes or the running CLI.

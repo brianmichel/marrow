@@ -1,0 +1,325 @@
+namespace marrow
+
+// Fixed identities are bits so a trace names exactly which messages arrived.
+priv const VOTER_A: u8 = 1
+priv const VOTER_B: u8 = 2
+priv const VOTER_C: u8 = 4
+priv const TARGET_T: u8 = 8
+
+@derive(Copy, Eq, Hash)
+priv enum Prefix { Empty, X, FencedX, Y }
+
+@derive(Copy, Eq)
+priv enum Operation { Elect, Append, Restart }
+
+@derive(Copy, Eq)
+priv struct Round {
+    priv op: Operation,
+    priv sender: u8,
+    priv term: u8 = 0,
+    priv delivered: u8 = 0,
+}
+
+// Per-voter simulator. No node consults the test observer's committed prefix.
+@derive(Copy)
+priv struct Replica {
+    priv term: u8 = 0,
+    priv vote: u8 = 0,
+    priv log: Prefix = .Empty,
+    priv leader: bool = false,
+}
+
+priv fn notice_term(mut node: Replica, term: u8) {
+    if term > node.term {
+        node.term = term
+        node.vote = 0
+        node.leader = false
+    }
+}
+
+// Rank by (last term, length): (0, 0), (1, 1), (2, 1), (2, 2).
+priv fn log_rank(log: Prefix) -> u8 {
+    match (log) { .Empty => 0, .X => 1, .Y => 2, .FencedX => 3 }
+}
+
+priv fn request_vote(mut node: Replica, term: u8, sender: u8, log: Prefix) -> bool {
+    notice_term(mut node, term)
+    if term != node.term || (node.vote != 0 && node.vote != sender) { return false }
+    if log_rank(log) < log_rank(node.log) { return false }
+    node.vote = sender
+    true
+}
+
+priv struct Replicas {
+    priv voters: Vec<Replica>,
+    priv committed: Prefix = .Empty,
+    priv certified: bool = false,
+}
+
+priv fn bootstrap(solo: bool) -> Replicas {
+    let voters: Vec<Replica> = [Replica {}]
+    if !solo { voters.push(Replica {}); voters.push(Replica {}) }
+    Replicas { voters: move voters }
+}
+
+priv fn replicate(mut cluster: Replicas, r: Round) {
+    cluster.certified = false
+    let index = if r.sender == VOTER_A { 0u64 } else if r.sender == VOTER_B { 1u64 }
+        else if r.sender == VOTER_C { 2u64 } else { return }
+    if index >= cluster.voters.len() { return }
+    let source = cluster.voters[index]
+    match (r.op) {
+        .Restart => { cluster.voters[index].leader = false; return },
+        .Elect => {
+            if source.term >= r.term { return }
+            notice_term(mut source, r.term)
+            source.vote = r.sender
+        },
+        .Append => {
+            if !source.leader || source.term != r.term { return }
+            if source.log == .Empty { source.log = if r.term == 1 { .X } else { .Y } }
+            else if r.term == 2 && source.log == .X { source.log = .FencedX }
+        },
+    }
+    let replies = 1u64
+    let newest = source.term
+    for i in 0..cluster.voters.len() {
+        if i == index || (r.delivered & (1u8 << i.to_u8())) == 0 { continue }
+        let peer = cluster.voters[i]
+        if peer.term > newest { newest = peer.term }
+        if r.op == .Elect {
+            if request_vote(mut peer, r.term, r.sender, source.log) { replies += 1 }
+        } else if peer.term <= r.term {
+            notice_term(mut peer, r.term)
+            peer.log = source.log
+            replies += 1
+        }
+        cluster.voters[i] = peer
+    }
+    if replies * 2 > cluster.voters.len() {
+        if r.op == .Elect { source.leader = true }
+        else { cluster.committed = source.log; cluster.certified = true }
+    }
+    notice_term(mut source, newest)
+    cluster.voters[index] = source
+}
+
+// Independent set model. Each column is the set of voters with that fact.
+@derive(Copy, Eq, Hash)
+priv struct Votes {
+    priv first: u8 = 0,
+    priv second: u8 = 0,
+    priv vote_a1: u8 = 0,
+    priv vote_a2: u8 = 0,
+    priv vote_b2: u8 = 0,
+    priv leaders: u8 = 0,
+    priv x: u8 = 0,
+    priv barrier: u8 = 0,
+    priv y: u8 = 0,
+    priv committed: Prefix = .Empty,
+    priv certified: bool = false,
+    priv violation: bool = false,
+}
+
+@derive(Copy)
+priv struct QuorumModel { priv solo: bool }
+
+priv fn majority(solo: bool, ids: u8) -> bool {
+    if solo { return (ids & VOTER_A) != 0 }
+    (ids & 3) == 3 || (ids & 5) == 5 || (ids & 6) == 6
+}
+
+priv fn quorum_step(solo: bool, s: Votes, r: Round) -> Votes {
+    let n = s
+    n.certified = false
+    let members = if solo { 1u8 } else { 7u8 }
+    let who = r.sender
+    if (members & who) == 0 { return n }
+    if r.op == .Restart { n.leaders &= ~who; return n }
+    let contacts = (r.delivered | who) & members
+    let newer = s.second & contacts
+    let heard = if r.term == 1 { contacts & ~s.second } else { contacts }
+    if r.op == .Elect {
+        if (s.second & who) != 0 || (r.term == 1 && (s.first & who) != 0) { return n }
+        if r.term == 1 {
+            // Only A can initiate in term 1, before any log exists in that term.
+            n.vote_a1 |= heard
+            if majority(solo, heard) { n.leaders |= who }
+        } else {
+            n.leaders &= ~(contacts & ~s.second)
+            let eligible = contacts & ~(s.vote_a2 | s.vote_b2 | s.barrier | s.y)
+            if (s.x & who) == 0 { eligible &= ~s.x }
+            if who == VOTER_A { n.vote_a2 |= eligible } else { n.vote_b2 |= eligible }
+            if majority(solo, eligible) { n.leaders |= who }
+        }
+    } else {
+        if (s.leaders & who) == 0 || ((s.second & who) != 0) != (r.term == 2) { return n }
+        n.certified = majority(solo, heard)
+        if r.term == 1 {
+            n.x |= heard
+            if n.certified { n.committed = .X }
+        } else {
+            n.leaders &= ~(contacts & ~s.second)
+            if (s.x & who) != 0 {
+                n.x |= heard
+                n.barrier |= heard
+                if n.certified { n.committed = .FencedX }
+            } else {
+                n.y |= heard
+                n.x &= ~heard
+                if n.certified { n.committed = .Y }
+            }
+        }
+    }
+    if r.term == 2 { n.second |= contacts }
+    else {
+        n.first |= heard
+        if newer != 0 { n.second |= who; n.leaders &= ~who }
+    }
+    n.first &= ~n.second
+    n.vote_a1 &= n.first
+    if s.committed != .Empty && n.committed != s.committed && !(s.committed == .X && n.committed == .FencedX) {
+        n.violation = true
+    }
+    if n.certified && r.term == 1 && majority(solo, s.second) { n.violation = true }
+    n
+}
+
+impl verify.Named<Round> for QuorumModel {
+    fn action_name(_m: Self, r: Round) -> str {
+        let op = match (r.op) { .Elect => "elect", .Append => "append", .Restart => "restart" }
+        "$op sender=${r.sender} term=${r.term} peers=${r.delivered}"
+    }
+}
+
+impl verify.Model<Votes, Round> for QuorumModel {
+    fn init(_m: Self, mut out: Vec<Votes>) { out.push(Votes {}) }
+
+    fn actions(_m: Self, _s: Votes, mut out: Vec<Round>) {
+        for who: u8 in [VOTER_A, VOTER_B, VOTER_C] { out.push(.{ op: .Restart, sender: who }) }
+        for who: u8 in [VOTER_A, VOTER_B] {
+            for term: u8 in 1..=2 {
+                if who == VOTER_B && term == 1 { continue }
+                for peers: u8 in 0..16 {
+                    if (peers & who) != 0 { continue }
+                    out.push(.{ op: .Elect, sender: who, term, delivered: peers })
+                    out.push(.{ op: .Append, sender: who, term, delivered: peers })
+                }
+            }
+        }
+        out.push(.{ op: .Elect, sender: TARGET_T, term: 2, delivered: 7 })
+        out.push(.{ op: .Append, sender: TARGET_T, term: 2, delivered: 7 })
+    }
+
+    fn step(m: Self, s: Votes, r: Round) -> Option<Votes> { .Some(quorum_step(m.solo, s, r)) }
+
+    fn check(m: Self, s: Votes, mut broken: Vec<verify.FailureId>) {
+        if s.violation || (s.vote_a2 & s.vote_b2) != 0 || (s.x & s.y) != 0 || (s.barrier & ~s.x) != 0 {
+            broken.push(verify.FailureId.invariant("replication", .Custom("vote, fence or prefix conflict")))
+        }
+        if majority(m.solo, s.vote_a2) && majority(m.solo, s.vote_b2) {
+            broken.push(verify.FailureId.invariant("replication", .Custom("two election winners")))
+        }
+        let retained = match (s.committed) {
+            .Empty => true, .X => majority(m.solo, s.x),
+            .FencedX => majority(m.solo, s.barrier), .Y => majority(m.solo, s.y),
+        }
+        if !retained { broken.push(verify.FailureId.invariant("replication", .Custom("lost committed majority"))) }
+    }
+}
+
+impl verify.Sut<Votes, Round> for Replicas {
+    fn reset(mut sut: Self) { sut = bootstrap(sut.voters.len() == 1) }
+    fn apply(mut sut: Self, r: Round) fails { verify.Refused } { replicate(mut sut, r) }
+    fn observe(sut: Self) -> Votes {
+        let s = Votes { committed: sut.committed, certified: sut.certified }
+        for i in 0..sut.voters.len() {
+            let bit = 1u8 << i.to_u8()
+            let node = sut.voters[i]
+            if node.term == 1 {
+                s.first |= bit
+                if node.vote == VOTER_A { s.vote_a1 |= bit }
+            }
+            if node.term == 2 {
+                s.second |= bit
+                if node.vote == VOTER_A { s.vote_a2 |= bit }
+                if node.vote == VOTER_B { s.vote_b2 |= bit }
+            }
+            if node.leader { s.leaders |= bit }
+            if node.log == .X || node.log == .FencedX { s.x |= bit }
+            if node.log == .FencedX { s.barrier |= bit }
+            if node.log == .Y { s.y |= bit }
+        }
+        s
+    }
+}
+
+priv fn require_quorum_proof(model: QuorumModel, proof: verify.Proof<Round>) needs { std.test.Asserts } {
+    if proof is .Violated { witness, detail, .. } {
+        let trace = "solo=${model.solo}: $detail"
+        match (witness) {
+            .Trace { steps, .. } | .Edge { steps, .. } => {
+                for r in steps { trace.push("\n${verify.Named.action_name(model, r)}") }
+            },
+            _ => {},
+        }
+        std.test.fail_msg(trace)
+    }
+    proof.assert_proved()
+}
+
+test "one and three voters: partitioned elections and commits agree with a quorum-set oracle" {
+    for solo in [true, false] {
+        let model = QuorumModel { solo }
+        let spec = verify.spec<QuorumModel, Votes, Round>(model)
+        let found = spec.try_explore(.{ name: "replication" })
+        require_quorum_proof(model, found.verdict)
+        let expected = if solo { 16u64 } else { 568u64 }
+        assert found.space.states_len() == expected
+        assert found.space.generated_edges() == expected * 53
+        let cluster = bootstrap(solo)
+        require_quorum_proof(model, spec.try_conform(found.space, mut cluster, .{ name: "replication" }))
+    }
+}
+
+test "regression: even a minority append prevents that voter backing an empty log" {
+    // Witness when the vote freshness check was removed: A1/B, A1/-, B2/A.
+    let cluster = bootstrap(false)
+    replicate(mut cluster, .{ op: .Elect, sender: VOTER_A, term: 1, delivered: VOTER_B })
+    replicate(mut cluster, .{ op: .Append, sender: VOTER_A, term: 1 })
+    replicate(mut cluster, .{ op: .Elect, sender: VOTER_B, term: 2, delivered: VOTER_A })
+    assert !cluster.voters[1].leader && cluster.committed == .Empty
+    assert cluster.voters[0].term == 2 && cluster.voters[0].vote == 0 && !cluster.voters[0].leader
+}
+
+test "a partition can leave two local leaders but only the new term can certify" {
+    let cluster = bootstrap(false)
+    replicate(mut cluster, .{ op: .Elect, sender: VOTER_A, term: 1, delivered: VOTER_B })
+    replicate(mut cluster, .{ op: .Append, sender: VOTER_A, term: 1, delivered: VOTER_B })
+    assert cluster.certified && cluster.committed == .X
+    replicate(mut cluster, .{ op: .Restart, sender: VOTER_B })
+    replicate(mut cluster, .{ op: .Elect, sender: VOTER_B, term: 2, delivered: VOTER_C })
+    assert cluster.voters[0].leader && cluster.voters[1].leader
+    replicate(mut cluster, .{ op: .Append, sender: VOTER_A, term: 1, delivered: TARGET_T })
+    assert !cluster.certified && cluster.committed == .X
+    replicate(mut cluster, .{ op: .Append, sender: VOTER_B, term: 2, delivered: VOTER_C })
+    assert cluster.certified && cluster.committed == .FencedX
+    replicate(mut cluster, .{ op: .Append, sender: VOTER_A, term: 1, delivered: VOTER_C })
+    assert !cluster.certified && !cluster.voters[0].leader && cluster.committed == .FencedX
+    replicate(mut cluster, .{ op: .Append, sender: VOTER_B, term: 2, delivered: VOTER_A })
+    assert cluster.voters[0].log == .FencedX
+}
+
+test "one voter: restart after a lost reply preserves the grant but not the role" {
+    let cluster = bootstrap(true)
+    replicate(mut cluster, .{ op: .Elect, sender: VOTER_A, term: 1 })
+    replicate(mut cluster, .{ op: .Append, sender: VOTER_A, term: 1 })
+    assert cluster.certified && cluster.committed == .X
+    replicate(mut cluster, .{ op: .Restart, sender: VOTER_A })
+    replicate(mut cluster, .{ op: .Elect, sender: VOTER_A, term: 1 })
+    replicate(mut cluster, .{ op: .Append, sender: VOTER_A, term: 1 })
+    assert !cluster.certified && cluster.voters[0].log == .X
+    replicate(mut cluster, .{ op: .Elect, sender: VOTER_A, term: 2 })
+    replicate(mut cluster, .{ op: .Append, sender: VOTER_A, term: 2 })
+    assert cluster.certified && cluster.committed == .FencedX
+}

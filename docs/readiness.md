@@ -9,7 +9,7 @@ protocol or runtime require rerunning relevant checks.
 | --- | --- | --- |
 | Dispatch and recovery | [Fleet run](evidence/fleet.md), [submission faults](../tests/submissions.py), [handoff model](../src/target_tests.blood), [startup and supervisor loss](#read-only-diagnosis), [dispatch sync cuts](#dispatch-sync-cuts) | Recovery after startup loss, hung supervisors, power-loss ordering, verified backup and restore, safe operator reconciliation |
 | Placement and capacity | [Bounded scheduler](../src/scheduler_tests.blood), [worker ceilings and stale probes](#worker-admission) | Resource pressure, changing CPU quotas, sustained contention and scale tests |
-| Replicated control | [Authority boundary](adr/0002-fleet-authority.md) | Model partitions, terms, quorum changes and restart; implement and test replicated state, snapshots and fencing before HA claims |
+| Replicated control | [Authority boundary](adr/0002-fleet-authority.md), [fixed-quorum models](#replicated-control-models) | Verify configuration changes and asynchronous replication; implement and test durable state, snapshots and target fencing before HA claims |
 | Execution and storage | [Verified transfer](specifications/fleet.md), [bounded logs and objects](#bounded-logs-and-objects), [dispatch faults](#dispatch-sync-cuts) | Isolation, aggregate history and workspace limits, retention that preserves live attempts and submission bindings, sustained volume exhaustion and recovery |
 | Identity and delegation | Pinned node and dispatch IDs, loopback access controls, [bounded lab transport](#control-exchanges) | Reviewed post-quantum authentication and transport, enrollment, revocation and least-authority agent grants; never substitute random tags for authentication |
 | Operations | Local CLI, [diagnosis](#read-only-diagnosis) and [dashboard](specifications/monitor.md) | Fleet health monitoring, clean upgrade/rollback and recovery drills |
@@ -42,6 +42,41 @@ access. Its output identifies the exact binaries tested. Use disposable state;
 never corrupt, stop or replace an operator's nodes to exercise a failure path.
 Do not report skipped gates as passing. Record the platform, workload, failure
 injection, expected result, observed result and remaining limits for each drill.
+
+## Replicated control models
+
+2026-12-23, Blood 0.0.19: [failure assumptions, protocol and bounds](specifications/replication.md).
+**Simulation only; the shipped controller is still single-authority.** Run
+`mise exec -- blood test --engine native` to repeat. All 26 tests passed on
+Apple Silicon macOS 27.2.1 and Ubuntu 24.04 ARM64. `python3 -u tests/fleet.py --build`
+also passed with translated Linux x86-64; that exercises the existing CLI,
+not a replicated service or a native x86-64 model run.
+
+- [Election and replication](../src/replication_tests.blood): exhaustive
+  quorum-set exploration and conformance against a per-voter simulator.
+  One voter: 16 states, 848 edges. Three voters: 568 states, 30,104 edges.
+  Both use 53 actions per state: three sender/term pairs × election or append
+  × eight peer subsets, three restarts and two passive-target requests.
+  In the partition trace A retained its local role while B won with C. A
+  could not certify with the target or a higher-term voter. B preserved the
+  binding across restart and committed a barrier; A stepped down on contact.
+- Removing the vote freshness check deliberately produced this conformance
+  failure: A won term 1 with B, wrote X alone, then voted for empty B in
+  term 2. Restored the check and kept the three-round witness as a regression.
+  A now advances its term and refuses that vote. Exploration and conformance
+  failures print the sequence with identity bits A=1, B=2, C=4, T=8.
+- [Committed metadata](../src/control_replay_tests.blood): seven legal
+  histories, 18 restart cuts and 2,100 candidate deliveries (versions 0–2,
+  terms 0–3, indices 0–4, five operations). The reducer accepted six fresh
+  extensions and eleven exact repeats. Rebuilding a stored log rejected
+  duplicates, gaps, foreign finishes and stale terms; speculative suffixes
+  stayed invisible until committed.
+
+Bounds: two terms, fixed voter sets, atomic rounds, intact voter state, one
+key and one target. No proof of liveness, message reordering across rounds,
+configuration transitions, disk recovery or enforcement at a real target.
+The replay check assumes a correct commit boundary; the two models are not
+an end-to-end replication implementation.
 
 ## Concurrent inventory
 

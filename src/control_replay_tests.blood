@@ -1,0 +1,138 @@
+namespace marrow
+
+// X and Y each stand for the immutable intent, placement and dispatch for
+// one key. A finish names that dispatch, not just the submission key.
+@derive(Copy, Eq)
+priv enum Grant { X, Y }
+
+@derive(Copy, Eq)
+priv enum ControlOp { Bind(Grant), Fence, Finish(Grant) }
+
+@derive(Copy, Eq)
+priv struct ControlEntry {
+    priv version: u8 = 1,
+    priv index: u64,
+    priv term: u8,
+    priv op: ControlOp,
+}
+
+@derive(Copy, Eq)
+priv struct ControlView {
+    priv grant: Option<Grant> = .None,
+    priv term: u8 = 0,
+    priv finished: bool = false,
+}
+
+priv struct Committed {
+    priv entries: Vec<ControlEntry> = [],
+    priv view: ControlView = ControlView {},
+}
+
+priv fn apply_committed(mut state: Committed, entry: ControlEntry) -> bool {
+    if entry.version != 1 || entry.index == 0 { return false }
+    if entry.index <= state.entries.len() { return state.entries[entry.index - 1] == entry }
+    if entry.index != state.entries.len() + 1 || state.view.finished { return false }
+    match (entry.op) {
+        .Bind(grant) => {
+            if state.view.grant != .None { return false }
+            let origin = if grant == .X { 1u8 } else { 2u8 }
+            if entry.term != origin { return false }
+            state.view.grant = .Some(grant)
+        },
+        .Fence => {
+            if state.view.term != 1 || entry.term != 2 { return false }
+        },
+        .Finish(grant) => {
+            if state.view.grant != .Some(grant) || state.view.term != entry.term { return false }
+            state.view.finished = true
+        },
+    }
+    state.view.term = entry.term
+    state.entries.push(entry)
+    true
+}
+
+priv fn restart_control(log: Vec<ControlEntry>, through: u64) -> Option<Committed> {
+    if through > log.len() { return .None }
+    let state = Committed {}
+    for i in 0..through {
+        if log[i].index != i + 1 || !apply_committed(mut state, log[i]) { return .None }
+    }
+    .Some(move state)
+}
+
+// The oracle lists the entire legal language, including every crash prefix.
+priv fn control_histories() -> Vec<Committed> {
+    let x = ControlEntry { index: 1, term: 1, op: .Bind(.X) }
+    let y = ControlEntry { index: 1, term: 2, op: .Bind(.Y) }
+    let fence = ControlEntry { index: 2, term: 2, op: .Fence }
+    let finish_x = ControlEntry { index: 2, term: 1, op: .Finish(.X) }
+    let finish_y = ControlEntry { index: 2, term: 2, op: .Finish(.Y) }
+    let late_x = ControlEntry { index: 3, term: 2, op: .Finish(.X) }
+    [
+        Committed {},
+        .{ entries: [x], view: .{ grant: .Some(.X), term: 1 } },
+        .{ entries: [y], view: .{ grant: .Some(.Y), term: 2 } },
+        .{ entries: [x, fence], view: .{ grant: .Some(.X), term: 2 } },
+        .{ entries: [x, finish_x], view: .{ grant: .Some(.X), term: 1, finished: true } },
+        .{ entries: [y, finish_y], view: .{ grant: .Some(.Y), term: 2, finished: true } },
+        .{ entries: [x, fence, late_x], view: .{ grant: .Some(.X), term: 2, finished: true } },
+    ]
+}
+
+test "committed metadata: replay at every cut ignores speculative tails" {
+    let legal = control_histories()
+    for row in 0..legal.len() {
+        let journal = legal[row]
+        let log = journal.entries
+        assert restart_control(log, log.len() + 1) is .None
+        for cut in 0..=log.len() {
+            let .Some(state) = restart_control(log, cut) else {
+                std.test.fail_msg("restart rejected history=$row cut=$cut")
+                continue
+            }
+            let prefix = log.slice(0, cut)
+            let matched = false
+            for expected in legal {
+                if expected.entries == prefix && expected.view == state.view { matched = true }
+            }
+            if !matched || state.entries != prefix { std.test.fail_msg("restart drift history=$row cut=$cut") }
+            for i in cut..log.len() {
+                if !apply_committed(mut state, log[i]) { std.test.fail_msg("resume rejected history=$row cut=$cut offset=$i") }
+            }
+            if state.view != journal.view || state.entries != log { std.test.fail_msg("resume drift history=$row cut=$cut") }
+        }
+    }
+}
+
+test "committed metadata: all next entries agree with the legal histories" {
+    let legal = control_histories()
+    let ops: Vec<ControlOp> = [.Bind(.X), .Bind(.Y), .Fence, .Finish(.X), .Finish(.Y)]
+    let accepted = 0u64
+    for row in 0..legal.len() {
+        let prior = legal[row]
+        for version: u8 in 0..=2 {
+            for term: u8 in 0..=3 {
+                for index in 0..=4 {
+                    for op in 0..ops.len() {
+                        let entry = ControlEntry { version, index, term, op: ops[op] }
+                        let candidate = prior.entries.clone()
+                        candidate.push(entry)
+                        let next = row
+                        for i in 0..legal.len() { if legal[i].entries == candidate { next = i } }
+                        let allowed = next != row || prior.entries.contains(entry)
+                        let state = Committed { entries: prior.entries.clone(), view: prior.view }
+                        let ok = apply_committed(mut state, entry)
+                        if ok { accepted += 1 }
+                        let restored = restart_control(candidate, candidate.len())
+                        if ok != allowed || state.view != legal[next].view || state.entries != legal[next].entries ||
+                            (restored is .Some(_)) != (next != row) {
+                            std.test.fail_msg("history=$row version=$version term=$term index=$index op=$op")
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert accepted == 17 // six new edges and eleven exact redeliveries
+}
