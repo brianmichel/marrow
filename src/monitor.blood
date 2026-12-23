@@ -35,5 +35,5 @@ priv fn request_cancel(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } 
 
 priv fn demo(root: str) -> str
     needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
-    submit(root, [std.sys.Process.self_path()?, "__demo"])?
+    submit(root, [std.sys.Process.self_path()?, "__demo"], .Some("Heartbeat demo"))?
 }

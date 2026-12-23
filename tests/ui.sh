@@ -31,6 +31,9 @@ post() { auth -H "Origin: $base" -X POST "$@"; }
 test "$(request "$base/")" = 200
 grep -q 'Task monitor' "$MARROW_HOME/reply"
 test "$(request "$base/attempts")" = 403
+test "$(request "$base/node")" = 403
+test "$(auth "$base/node")" = 200
+grep -q '"hostname"' "$MARROW_HOME/reply"
 test "$(auth -H 'Host: example.org' "$base/attempts")" = 403
 test "$(auth -H 'Origin: https://example.org' -X POST "$base/demo")" = 403
 test "$(post "$base/demo")" = 201

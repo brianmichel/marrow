@@ -4,9 +4,9 @@ Marrow is an experimental task orchestrator written in [Blood](https://github.co
 The goal: run work on your own machines, disconnect, and come back to a durable
 record of what ran, where, why, and with which inputs and outputs.
 
-**Status:** local execution for trusted commands, with detached supervision,
-combined logs, cancellation, a terminal console and a loopback-only web UI.
-No remote execution yet.
+**Status:** run trusted commands locally, in Apple Containers or on a trusted SSH
+host. Each target owns its supervision, logs and history. No cluster, automatic
+placement or artifact transfer yet.
 
 ## Build and run
 
@@ -38,9 +38,11 @@ In another terminal, with the same `MARROW_HOME`:
 ./marrow ui
 ```
 
-Open the private link it prints. Search by program or ID, filter by state,
-inspect lifecycle events, pause the output tail, start a demo, or cancel an
-attempt. Both monitors preview the last 16 KiB; `logs` prints the full output.
+Open the private link it prints. Press **/** to search by task name, program or
+ID, then **↑/↓** or **j/k** to navigate. Filter by state, inspect events or JSON,
+pause and copy output, start a demo or cancel an attempt. The outcome strip
+shows up to 32 recent attempts, newest on the right. Both monitors preview
+the last 16 KiB; `logs` prints the full output.
 Neither monitor must stay open for tasks to run.
 
 The [dashboard](docs/specifications/monitor.md) and all assets ship inside the
@@ -52,7 +54,7 @@ be submitted through the CLI.
 ## Submit your own command
 
 ```sh
-id=$(./marrow run -- /bin/sh -c 'for i in 1 2 3 4 5; do echo "tick $i"; sleep 1; done')
+id=$(./marrow run --name 'Five ticks' -- /bin/sh -c 'for i in 1 2 3 4 5; do echo "tick $i"; sleep 1; done')
 ./marrow history
 ./marrow attach "$id"
 ./marrow inspect "$id"
@@ -68,9 +70,45 @@ The [local supervisor](docs/specifications/local.md) runs the exact argument
 vector in the submitting directory with your environment and no stdin. This is
 **not a sandbox**. Use an explicit shell for pipelines. The private history
 root defaults to `~/.marrow`; override it with an absolute `MARROW_HOME`.
-Records store the executable name, not arguments or environment. Logs can still
-contain sensitive data and are not rotated. If a supervisor crashes, the last
+Records store the executable, optional task name (up to 80 bytes), lifecycle
+and timing, not arguments or environment. Don't put secrets in task names.
+Logs can still contain sensitive data and are not rotated. If a supervisor crashes, the last
 record may be stale and `attach` may wait indefinitely; use Ctrl-C to detach.
+
+## Run on a target
+
+Install a matching build of Marrow on the target's PATH. Prefix a command
+with `on container:NAME` (Apple Containers) or `on ssh:ALIAS` (OpenSSH):
+
+```sh
+target=container:marrow-lab
+id=$(./marrow on "$target" run --name 'Remote inventory' -- uname -a)
+./marrow on "$target" attach "$id"
+./marrow on "$target" inspect "$id"
+./marrow on "$target" console
+```
+
+`history`, `demo`, `status`, `logs` and `cancel` work the same way. The
+console runs on the target through its terminal. The web dashboard stays
+local. Commands use the target's account, environment and working directory;
+local files aren't copied. Keep the target running. A lost response doesn't
+mean the command failed: check target history before resubmitting.
+
+For a disposable Apple Containers target, with a Linux ARM64 build available:
+
+```sh
+container run -d --name marrow-lab --arch arm64 ubuntu:24.04 sleep 3600
+container cp ./marrow-linux-arm64 marrow-lab:/usr/local/bin/marrow
+container exec marrow-lab chmod 755 /usr/local/bin/marrow
+# Run the commands above. Remove the target and its history when done:
+container stop marrow-lab
+container rm marrow-lab
+```
+
+**SSH is an experimental lab bridge.** Use a known host with noninteractive
+login and a client/server pair supporting hybrid key exchange. Host and user
+signatures can still be classical. This is not production post-quantum identity.
+See [the protocol and failure model](docs/specifications/target.md).
 
 ## Verify
 
@@ -80,6 +118,8 @@ mise exec -- blood check
 mise exec -- blood lint src/*.blood
 sh tests/smoke.sh ./marrow
 sh tests/ui.sh ./marrow  # requires curl
+# Optional, on a running disposable target:
+sh tests/target.sh container:marrow-lab ./marrow
 ```
 
 `blood pkg fetch` installs Blood's `http` and `verify` packages and their locked dependencies.

@@ -1,0 +1,111 @@
+namespace marrow
+
+priv const MAX_REQUEST: u64 = 65536
+
+@derive(std.Json)
+priv struct TargetRequest {
+    pub version: u8,
+    pub args: Vec<str>,
+}
+
+priv fn allowed_command(args: Vec<str>) -> bool {
+    if args.is_empty() { return false }
+    for arg in args { if arg.contains("\x00") { return false } }
+    match (args[0]) {
+        "run" => args.len() >= 3,
+        "history" => args.len() == 1,
+        "demo" => args.len() == 1,
+        "inspect" => args.len() == 2,
+        "logs" => args.len() == 2,
+        "status" => args.len() == 2,
+        "attach" => args.len() == 2,
+        "cancel" => args.len() == 2,
+        _ => false,
+    }
+}
+
+priv fn receive_request() -> Vec<str> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let buf = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in_max(mut buf, MAX_REQUEST + 1 - buf.len())? > 0 {
+        if buf.len() > MAX_REQUEST { fail std.sys.io(.Invalid, "request exceeds 64 KiB") }
+    }
+    let req = try {
+        std.json.decode<TargetRequest>(buf.to_str()?)?
+    } catch {
+        _ => fail std.sys.io(.Invalid, "invalid request"),
+    }
+    if req.version != 1 || !allowed_command(req.args) { fail std.sys.io(.Invalid, "unsupported request") }
+    move req.args
+}
+
+priv fn valid_target(name: str) -> bool {
+    if name.is_empty() || name.starts_with("-") || name.len() > 255 { return false }
+    for c in name.chars() {
+        if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' { continue }
+        if c != '-' && c != '_' && c != '.' && c != '@' { return false }
+    }
+    true
+}
+
+// OpenSSH rejects an entire KexAlgorithms list if even one entry is unknown.
+priv fn hybrid_kex() -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let query = std.sys.command("ssh")
+    query.args = ["-Q", "kex"]
+    let result = std.sys.Process.run_status(query)?
+    let offered = result.stdout.lines()
+    let supported: Vec<str> = []
+    let preferred: Vec<str> = ["mlkem768x25519-sha256", "sntrup761x25519-sha512@openssh.com"]
+    for algorithm in preferred {
+        if offered.contains(algorithm) { supported.push(algorithm.clone()) }
+    }
+    if supported.is_empty() { fail std.sys.io(.Denied, "OpenSSH with hybrid key exchange required") }
+    std.text.join(supported, ",")
+}
+
+priv fn transport(target: str, interactive: bool) -> std.sys.Command needs { std.sys.Process } fails { std.sys.IoError } {
+    let parts = target.split(":")
+    if parts.len() != 2 || !valid_target(parts[1]) { fail std.sys.io(.Invalid, "expected ssh:ALIAS or container:NAME") }
+    if parts[0] == "container" {
+        let cmd = std.sys.command("container")
+        cmd.args = if interactive {
+            ["exec", "-i", "-t", parts[1].clone(), "marrow", "console"]
+        } else {
+            ["exec", "-i", parts[1].clone(), "marrow", "__request"]
+        }
+        return cmd
+    }
+    if parts[0] != "ssh" { fail std.sys.io(.Invalid, "expected ssh:ALIAS or container:NAME") }
+    let cmd = std.sys.command("ssh")
+    // SSH parses a remote command through a shell. Only the fixed entry point belongs here.
+    cmd.args = [if interactive { "-t" } else { "-T" }, "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oControlPath=none",
+        "-oClearAllForwardings=yes", "-oForwardAgent=no", "-oConnectTimeout=10",
+        "-oKexAlgorithms=${hybrid_kex()?}",
+        "--", parts[1].clone(), if interactive { "marrow console" } else { "marrow __request" }]
+    cmd
+}
+
+priv fn on_target(target: str, args: Vec<str>) -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
+    let interactive = args.len() == 1 && args[0] == "console"
+    if !interactive && !allowed_command(args) { fail std.sys.io(.Invalid, "unsupported target command") }
+    let cmd = transport(target, interactive)?
+    let body = std.json.encode(TargetRequest { version: 1, args: args.clone() })
+    if body.len() > MAX_REQUEST { fail std.sys.io(.Invalid, "request exceeds 64 KiB") }
+    let child = std.sys.spawn_io(cmd, .{
+        stdin: if interactive { .Inherit } else { .Pipe }, stdout: .Inherit, stderr: .Inherit,
+        own_group: false, reset_sigpipe: true,
+    })?
+    if !interactive {
+        child.write_all(body) catch {
+            std.sys.IoError { kind, path } => {
+                child.abort()
+                fail std.sys.io(kind, path)
+            },
+        }
+        child.close_stdin()
+    }
+    match (child.wait()?) {
+        .Code { code } => code,
+        .Signal { number } => 128 + number,
+        .Unknown => 125,
+    }
+}

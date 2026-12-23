@@ -1,9 +1,11 @@
 namespace marrow
 
 priv const HELP: str = """
-Marrow · local task execution
+Marrow · task execution
 
-  marrow run -- PROGRAM [ARG...]   Start a detached task and print its ID
+  marrow run [--name LABEL] -- PROGRAM [ARG...]   Start a detached task
+  marrow on container:NAME COMMAND  Use Marrow in an Apple container
+  marrow on ssh:ALIAS COMMAND       Use Marrow via trusted SSH (experimental)
   marrow console                   Live console · select, preview and cancel
   marrow ui                        Start a private local browser dashboard
   marrow demo                      Start a 20-second example task
@@ -17,6 +19,12 @@ Marrow · local task execution
 Runs trusted commands as you, in this directory. No sandbox.
 
 """
+
+priv fn valid_label(name: str) -> bool {
+    if name.trim().is_empty() || name.len() > 80 { return false }
+    for c in name.chars() { if c < 32 || (c >= 127 && c <= 159) { return false } }
+    true
+}
 
 priv fn valid_id(id: str) -> bool {
     let parts = id.split("-")
@@ -65,7 +73,7 @@ priv fn describe(id: str, record: Record) -> str {
     let state = state_name(record)
     let code = if record.code is .Some(n) { "$n" } else { "-" }
     let gap = if state.len() < 8 { "\t\t" } else { "\t" }
-    "$id\t$state$gap$code\t${std.json.encode(record.program)}\n"
+    "$id\t$state$gap$code\t${std.json.encode(task_label(record))}\n"
 }
 
 priv fn attempt_ids(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -80,7 +88,7 @@ priv fn attempt_ids(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.
 }
 
 priv fn history(root: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out("ATTEMPT\t\t\t\tSTATE\t\tEXIT\tPROGRAM\n")?
+    std.sys.Stdio.write_out("ATTEMPT\t\t\t\tSTATE\t\tEXIT\tTASK\n")?
     for id in attempt_ids(root)? {
         std.sys.Stdio.write_out(describe(id, load_record("$root/$id")?))?
     }
@@ -115,7 +123,7 @@ priv fn cli(args: Vec<str>) -> u8
     let verb = args[0]
     if verb == "__demo" && args.len() == 1 {
         for i in 1..=20 {
-            std.sys.Stdio.write_out("Sample $i / 20   ·   ${std.sys.Clock.wall().ns} ns\n")?
+            std.sys.Stdio.write_out("${std.time.format_rfc3339(std.sys.Clock.wall())}   Heartbeat $i / 20\n")?
             std.sys.Clock.sleep(std.time.millis(1000))
         }
         return 0
@@ -129,8 +137,16 @@ priv fn cli(args: Vec<str>) -> u8
             return 0
         }
     }
-    if verb == "run" && args.len() >= 3 && args[1] == "--" && !args[2].is_empty() {
-        let id = submit(root, args.slice(2, args.len()))?
+    if verb == "run" && args.len() >= 3 {
+        let named = args[1] == "--name"
+        let split: u64 = if named { 3 } else { 1 }
+        if named && !valid_label(args[2]) { fail std.sys.io(.Invalid, "--name: use 1 to 80 printable bytes") }
+        if args.len() <= split + 1 || args[split] != "--" || args[split + 1].is_empty() {
+            std.sys.Stdio.eprintln("usage: marrow run [--name LABEL] -- PROGRAM [ARG...]")
+            return 2
+        }
+        let name: Option<str> = if named { .Some(args[2].clone()) } else { .None }
+        let id = submit(root, args.slice(split + 1, args.len()), name)?
         std.sys.Stdio.write_out("$id\n")?
         return 0
     }
@@ -167,7 +183,12 @@ priv fn cli(args: Vec<str>) -> u8
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
-        cli(std.os.args()) catch {
+        let args = std.os.args()
+        try {
+            if args.len() == 1 && args[0] == "__request" { cli(receive_request()?)? }
+            else if args.len() >= 3 && args[0] == "on" { on_target(args[1], args.slice(2, args.len()))? }
+            else { cli(args)? }
+        } catch {
             std.sys.IoError { kind, path } => {
                 std.sys.Stdio.eprintln("marrow: $path: ${kind.message()}")
                 1

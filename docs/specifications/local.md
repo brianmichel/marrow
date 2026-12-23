@@ -1,4 +1,10 @@
-# Local execution v1
+# Local execution
+
+Record v2 adds an optional human-readable name and elapsed milliseconds at
+completion. Elapsed time measures the supervisor's work with a monotonic clock,
+not the difference between two wall times. IDs remain authoritative. Read v1
+records without inventing a name or duration. Names are non-secret labels,
+never paths, command arguments or identifiers.
 
 For this prototype a task has one attempt. The CLI reserves a private directory
 and publishes a versioned record before spawning a detached supervisor in the

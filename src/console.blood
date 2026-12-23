@@ -34,7 +34,7 @@ priv fn draw_console(root: str, rows: Vec<AttemptRow>, at: u64, confirm: bool, s
     if rows.is_empty() {
         frame.push("  No attempts yet. Press d to start a 20-second demo.\x1b[K\r\n")
     } else {
-        frame.push("\x1b[2m    ATTEMPT                        STATE        EXIT  PROGRAM\x1b[0m\x1b[K\r\n")
+        frame.push("\x1b[2m    ATTEMPT                        STATE        EXIT  TASK\x1b[0m\x1b[K\r\n")
         let capacity = (h - 6) / 2
         let first = if at >= capacity { at + 1 - capacity } else { 0 }
         for i in first..std.num.min(rows.len(), first + capacity) {
@@ -44,7 +44,7 @@ priv fn draw_console(root: str, rows: Vec<AttemptRow>, at: u64, confirm: bool, s
             let code = if row.record.code is .Some(n) { "$n" } else { "-" }
             let exit_pad = std.text.repeat(" ", 6 - code.len())
             let prefix = if i == at { "\x1b[48;5;238m  > " } else { "    " }
-            frame.push("$prefix${cells(row.id, 31)}$pad${color(row.state)}${row.state}$gap\x1b[39m$code$exit_pad${cells(row.record.program, w - 55)}\x1b[K\x1b[0m\r\n")
+            frame.push("$prefix${cells(row.id, 31)}$pad${color(row.state)}${row.state}$gap\x1b[39m$code$exit_pad${cells(task_label(row.record), w - 55)}\x1b[K\x1b[0m\r\n")
         }
         let id = rows[at].id
         frame.push("\x1b[K\r\n\x1b[1m  OUTPUT\x1b[0m   \x1b[2m$id  ·  last 16 KiB\x1b[0m\x1b[K\r\n")

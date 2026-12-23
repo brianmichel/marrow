@@ -6,6 +6,8 @@ priv struct Record {
     pub program: str,
     pub events: Vec<Event>,
     pub code: Option<u8>,
+    pub name: Option<str> = .None,
+    pub elapsed_ms: Option<u64> = .None,
 }
 
 priv fn phase_of(record: Record) -> Phase {
@@ -32,7 +34,7 @@ priv fn load_record(dir: str) -> Record needs { std.sys.Fs } fails { std.sys.IoE
 }
 
 priv fn valid_record(record: Record) -> bool {
-    if record.version != 1 || record.program.is_empty() { return false }
+    if (record.version != 1 && record.version != 2) || record.program.is_empty() { return false }
     match (phase_of(record)) {
         .Succeeded => record.code == .Some(0),
         .Failed => record.code is .Some(code) && code != 0,
@@ -46,8 +48,18 @@ test "a stored outcome must agree with the replayed attempt" {
     assert !valid_record(record)
     record.events.push(.Succeed)
     assert valid_record(record)
-    record.version = 2
+    record.version = 3
     assert !valid_record(record)
+}
+
+test "version one history has no invented task label or timing" {
+    let old = std.json.decode<Record>("{\"version\":1,\"program\":\"echo\",\"events\":[\"Start\",\"Succeed\"],\"code\":0}")?
+    assert valid_record(old) && old.name is .None && old.elapsed_ms is .None
+}
+
+priv fn task_label(record: Record) -> str {
+    if record.name is .Some(name) { return name.clone() }
+    record.program.clone()
 }
 
 priv fn finish(dir: str, mut record: Record, code: u8) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -98,7 +110,7 @@ priv fn await_stop(dir: str, mut child: std.sys.IoChild, mut record: Record) -> 
 }
 
 priv fn supervise(dir: str, args: Vec<str>)
-    needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
     let record = load_record(dir)?
     if phase_of(record) != .Pending || record.program != args[0] {
         fail std.sys.io(.Invalid, dir)
@@ -113,12 +125,14 @@ priv fn supervise(dir: str, args: Vec<str>)
     }
     record.events.push(.Start)
     save(dir, record)?
+    let start = std.sys.Clock.now()
     let code = run_child(dir, args, mut record) catch {
         std.sys.IoError { kind, path } => {
             std.sys.Stdio.eprintln("marrow: $path: ${kind.message()}")
             127
         },
     }
+    record.elapsed_ms = .Some((std.sys.Clock.now() - start) / 1000000)
     finish(dir, mut record, code)?
 }
 
@@ -142,12 +156,12 @@ priv fn launch(dir: str, id: str, args: Vec<str>)
     }
 }
 
-priv fn submit(root: str, args: Vec<str>) -> str
+priv fn submit(root: str, args: Vec<str>, name: Option<str> = .None) -> str
     needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let id = "${std.sys.Clock.wall().ns}-${std.sys.Process.pid()}"
     let dir = "$root/$id"
     std.sys.Fs.create_dir_mode(dir, 0o700)?
-    let record = Record { version: 1, program: args[0].clone(), events: [], code: .None }
+    let record = Record { version: 2, name: name.clone(), program: args[0].clone(), events: [], code: .None }
     std.sys.write_text("$dir/output", "")?
     save(dir, record)?
     launch(dir, id, args) catch {

@@ -1,6 +1,6 @@
 # Local console and management UI
 
-Both monitors read version 1 records in newest-first order and derive phase
+Both monitors read version 1 and 2 records in newest-first order and derive phase
 from events. A refresh never changes a selection by position: actions target
 the exact ID the operator confirmed. Read failures must not look like successful
 completion. Output is untrusted text, not terminal control codes or markup.

@@ -1,0 +1,88 @@
+namespace marrow
+
+@derive(Copy, Eq, Hash)
+priv enum Handoff { Ready, InFlight, AwaitingReceipt, Confirmed, Disconnected }
+
+@derive(Copy, Eq, Hash)
+priv struct DeliveryState {
+    priv link: Handoff,
+    priv phase: Phase,
+    priv launches: u8,
+}
+
+@derive(Copy, Eq)
+priv enum WireEvent { Send, Accept, Receive, Drop, Finish }
+
+@derive(Copy)
+priv struct HandoffModel {}
+
+impl verify.Named<WireEvent> for HandoffModel {
+    fn action_name(_m: Self, event: WireEvent) -> str {
+        match (event) {
+            .Send => "send",
+            .Accept => "accept",
+            .Receive => "receive",
+            .Drop => "drop",
+            .Finish => "finish",
+        }
+    }
+}
+
+impl verify.Model<DeliveryState, WireEvent> for HandoffModel {
+    fn init(_m: Self, mut out: Vec<DeliveryState>) {
+        out.push(.{ link: .Ready, phase: .Pending, launches: 0 })
+    }
+
+    fn actions(_m: Self, _s: DeliveryState, mut out: Vec<WireEvent>) {
+        out.push(.Send)
+        out.push(.Accept)
+        out.push(.Receive)
+        out.push(.Drop)
+        out.push(.Finish)
+    }
+
+    fn step(_m: Self, s: DeliveryState, event: WireEvent) -> Option<DeliveryState> {
+        let next = s
+        match (event) {
+            .Send => { if s.link == .Ready { next.link = .InFlight } },
+            .Accept => {
+                if s.link == .InFlight {
+                    next.link = .AwaitingReceipt
+                    next.phase = advance(s.phase, .Start)
+                    next.launches += 1
+                }
+            },
+            .Receive => { if s.link == .AwaitingReceipt { next.link = .Confirmed } },
+            .Drop => { next.link = .Disconnected },
+            .Finish => { next.phase = advance(s.phase, .Succeed) },
+        }
+        .Some(next)
+    }
+
+    fn check(_m: Self, s: DeliveryState, mut broken: Vec<verify.FailureId>) {
+        if s.launches > 1 || (s.phase == .Pending) != (s.launches == 0) {
+            broken.push(verify.FailureId.invariant("target", .Custom("relaunch or rollback")))
+        }
+        if s.link == .Confirmed && s.launches == 0 {
+            broken.push(verify.FailureId.invariant("target", .Custom("receipt without acceptance")))
+        }
+    }
+}
+
+test "one handoff: losing a receipt cannot relaunch or roll back work" {
+    let spec = verify.spec<HandoffModel, DeliveryState, WireEvent>(HandoffModel {})
+    let graph = spec.explore(.{ name: "target handoff" })
+    assert graph.states_len() == 9
+    assert graph.generated_edges() == 45
+}
+
+test "forwarding accepts task arguments but never recursive control commands" {
+    assert allowed_command(["run", "--", "echo", "$(literal)", "two words"])
+    assert !allowed_command(["on", "ssh:other", "history"])
+    assert !allowed_command(["__supervise", "1-2", "echo"])
+    assert !allowed_command(["ui"])
+    assert !allowed_command(["run", "--", "a\x00b"])
+    assert !valid_target("-oProxyCommand=bad")
+    assert !valid_target("host other")
+    assert valid_target("me@lab-01")
+}
