@@ -1,0 +1,126 @@
+namespace marrow
+
+priv fn sample_candidate(alias: str, case_id: u64) -> Candidate {
+    let member = Member { alias: alias.clone(), target: "local", identity: "original", drained: case_id == 1 }
+    if case_id == 0 { return Candidate { member: member.clone(), reason: "unavailable" } }
+    let file = Artifact { name: "input", size: 3, digest: fingerprint("abc") }
+    let offer = Offer {
+        identity: if case_id == 2 { "replacement" } else { "original" },
+        host: "lab", cpus: 2,
+        active: if case_id == 3 { 2 } else if case_id == 8 || case_id == 9 { 1 } else { 0 },
+        capabilities: if case_id == 4 { [] } else { ["linux"] },
+        executable: case_id != 5,
+        hits: if case_id == 7 || case_id == 9 { [file.digest.clone()] } else { [] },
+    }
+    evaluate(member, offer, ["linux"], Workspace { inputs: [move file] })
+}
+
+test "two nodes: all 200 eligibility and ordering cases agree with an independent ranking" {
+    // Cases 0..5 are excluded. Remaining: idle cold, idle warm, busy cold, busy warm.
+    let policies: Vec<str> = ["locality", "spread"]
+    for policy in policies {
+        let rank: Vec<u8> = if policy == "locality" { [9,9,9,9,9,9,2,0,3,1] } else { [9,9,9,9,9,9,1,0,3,2] }
+        for i in 0..10 {
+            for j in 0..10 {
+                let a = sample_candidate("a", i)
+                let b = sample_candidate("b", j)
+                let expected: Option<Member> = if i < 6 && j < 6 { .None }
+                    else if rank[i] <= rank[j] { .Some(a.member.clone()) } else { .Some(b.member.clone()) }
+                assert choose([a.clone(), b.clone()], policy) == expected
+                assert choose([move b, move a], policy) == expected
+            }
+        }
+    }
+}
+
+test "cgroup v2 quota caps discovered capacity without eliminating fractional nodes" {
+    assert available_cpus(3, "200000 100000\n") == 2
+    assert available_cpus(4, "50000 100000") == 1
+    assert available_cpus(4, "max 100000") == 4
+    assert available_cpus(2, "800000 100000") == 2
+}
+
+test "workspace names and content must agree before publication" {
+    let file = Artifact { name: "hello", size: 3, digest: fingerprint("abc") }
+    assert file.digest == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert matches(file, "abc") && !matches(file, "abd") && !matches(file, "ab")
+    assert valid_workspace(Workspace { inputs: [file.clone()], outputs: ["ok"] })
+    assert !valid_workspace(Workspace { inputs: [file.clone()], outputs: ["hello"] })
+    assert !valid_workspace(Workspace { outputs: ["../secret"] })
+    assert !valid_workspace(Workspace { outputs: [".", ".."] })
+    assert !valid_workspace(Workspace { outputs: ["out", "out"] })
+    let bad = try verified_payload(file, "YWJk")
+    assert bad.is_err()
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Membership { Absent, Ready, Drained }
+
+@derive(Copy, Eq, Hash)
+priv struct Admission {
+    priv membership: Membership,
+    priv connected: bool,
+    priv active: u8,
+    priv violation: bool,
+}
+
+@derive(Copy, Eq)
+priv enum Change { Join, Drain, Resume, Leave, Disconnect, Reconnect, Submit, Finish }
+
+@derive(Copy)
+priv struct SlotModel {}
+
+impl verify.Named<Change> for SlotModel {
+    fn action_name(_m: Self, action: Change) -> str {
+        match (action) {
+            .Join => "join", .Drain => "drain", .Resume => "resume", .Leave => "leave",
+            .Disconnect => "disconnect", .Reconnect => "reconnect", .Submit => "submit", .Finish => "finish",
+        }
+    }
+}
+
+impl verify.Model<Admission, Change> for SlotModel {
+    fn init(_m: Self, mut out: Vec<Admission>) {
+        out.push(.{ membership: .Absent, connected: true, active: 0, violation: false })
+    }
+    fn actions(_m: Self, _s: Admission, mut out: Vec<Change>) {
+        out.push(.Join); out.push(.Drain); out.push(.Resume); out.push(.Leave)
+        out.push(.Disconnect); out.push(.Reconnect); out.push(.Submit); out.push(.Finish)
+    }
+    fn step(_m: Self, s: Admission, action: Change) -> Option<Admission> {
+        let next = s
+        match (action) {
+            .Join => { if s.connected && s.membership == .Absent { next.membership = .Ready } },
+            .Drain => { if s.membership == .Ready { next.membership = .Drained } },
+            .Resume => { if s.membership == .Drained { next.membership = .Ready } },
+            .Leave => { next.membership = .Absent },
+            .Disconnect => { next.connected = false },
+            .Reconnect => { next.connected = true },
+            .Finish => { if s.active > 0 { next.active -= 1 } },
+            .Submit => {
+                if s.membership != .Absent && s.connected {
+                    let member = Member { alias: "a", target: "local", identity: "original", limit: 1, drained: s.membership == .Drained }
+                    let offer = Offer { identity: "original", host: "lab", cpus: 2, active: s.active.to_u64(), capabilities: [] }
+                    let candidate = evaluate(member, offer, [], Workspace {})
+                    if choose([move candidate], "locality") is .Some(_) { next.active += 1 }
+                }
+                let can_start = s.connected && s.membership == .Ready && s.active == 0
+                next.violation = can_start != (next.active > s.active)
+            },
+        }
+        if action != .Submit && action != .Finish && s.active != next.active { next.violation = true }
+        .Some(next)
+    }
+    fn check(_m: Self, s: Admission, mut broken: Vec<verify.FailureId>) {
+        if s.active > 1 || s.violation {
+            broken.push(verify.FailureId.invariant("admission", .Custom("lost work or invalid grant")))
+        }
+    }
+}
+
+test "one member and one slot: losing membership or connectivity never frees work" {
+    let spec = verify.spec<SlotModel, Admission, Change>(SlotModel {})
+    let graph = spec.explore(.{ name: "fleet admission" })
+    assert graph.states_len() == 12
+    assert graph.generated_edges() == 96
+}

@@ -6,6 +6,16 @@ Marrow · task execution
   marrow run [--name LABEL] -- PROGRAM [ARG...]   Start a detached task
   marrow on container:NAME COMMAND  Use Marrow in an Apple container
   marrow on ssh:ALIAS COMMAND       Use Marrow via trusted SSH (experimental)
+  marrow join ALIAS TARGET [--slots N]   Register local, ssh:ALIAS or container:NAME
+  marrow nodes [--json]            Refresh fleet capabilities and load
+  marrow drain|resume|leave ALIAS   Change placement eligibility
+  marrow plan [OPTIONS] -- PROGRAM [ARGS...]       Explain without launching
+  marrow schedule [OPTIONS] -- PROGRAM [ARGS...]   Place and run in a new workspace
+      --require linux,arm64,tool:git   --policy locality|spread   --name LABEL
+      --input PATH   --output NAME     Repeat for multiple files
+  marrow placements                List scheduled attempt IDs and destinations
+  marrow explain ID                Show the recorded decision as JSON
+  marrow fetch ID NAME DEST        Verify and save a declared output
   marrow console                   Live console · select, preview and cancel
   marrow ui                        Start a private local browser dashboard
   marrow demo                      Start a 20-second example task
@@ -112,7 +122,7 @@ priv fn output(dir: str, follow: bool) -> u8
     }
 }
 
-priv fn cli(args: Vec<str>) -> u8
+priv fn cli(args: Vec<str>, direct: bool = false) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio,
             std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Tty }
     fails { std.sys.IoError } {
@@ -129,6 +139,16 @@ priv fn cli(args: Vec<str>) -> u8
         return 0
     }
     let root = root_dir()?
+    if verb == "join" || verb == "leave" || verb == "drain" || verb == "resume" || verb == "nodes" || verb == "plan" || verb == "schedule" {
+        fleet_cli(root, args)?
+        return 0
+    }
+    if verb == "placements" && args.len() == 1 { show_placements(root)?; return 0 }
+    if verb == "explain" && args.len() == 2 {
+        std.sys.Stdio.write_out("${std.json.encode(receipt(root, args[1])?)}\n")?
+        return 0
+    }
+    if verb == "fetch" && args.len() == 4 { fetch_result(root, receipt(root, args[1])?, args[2], args[3])?; return 0 }
     if args.len() == 1 {
         if verb == "console" { console(root)?; return 0 }
         if verb == "ui" { dashboard(root)?; return 0 }
@@ -158,10 +178,17 @@ priv fn cli(args: Vec<str>) -> u8
         let id = args[1]
         let dir = "$root/$id"
         if verb == "__supervise" && args.len() >= 3 {
-            supervise(dir, args.slice(2, args.len()))?
+            supervise(root, dir, args.slice(2, args.len()))?
             return 0
         }
         if args.len() == 2 {
+            if !direct && allowed_command(args) && std.sys.Fs.exists("$root/placements/$id.json")? {
+                let entry = receipt(root, id)?
+                if entry.plan.selected is .Some(node) {
+                    if node.target != "local" { return on_target(node.target, args, node.identity)? }
+                    if node.identity != node_identity(root)? { fail std.sys.io(.Denied, "local identity changed") }
+                }
+            }
             if verb == "logs" || verb == "attach" { return output(dir, verb == "attach")? }
             if verb == "inspect" {
                 std.sys.Stdio.write_out("${std.json.encode(load_record(dir)?)}\n")?
@@ -182,10 +209,15 @@ priv fn cli(args: Vec<str>) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let args = std.os.args()
         try {
-            if args.len() == 1 && args[0] == "__request" { cli(receive_request()?)? }
+            if args.len() == 1 && args[0] == "__fleet" {
+                let req = receive_json<FleetRequest>(MAX_EXCHANGE)?
+                let reply = worker(root_dir()?, req, std.os.cpu_count())?
+                std.sys.Stdio.write_out(std.json.encode(reply))?
+                0
+            } else if args.len() == 1 && args[0] == "__request" { cli(receive_request()?, true)? }
             else if args.len() >= 3 && args[0] == "on" { on_target(args[1], args.slice(2, args.len()))? }
             else { cli(args)? }
         } catch {

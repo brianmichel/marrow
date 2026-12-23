@@ -32,6 +32,13 @@ test "$(request "$base/")" = 200
 grep -q 'Task monitor' "$MARROW_HOME/reply"
 test "$(request "$base/attempts")" = 403
 test "$(request "$base/node")" = 403
+test "$(request "$base/fleet")" = 403
+"$bin" join here local
+scheduled=$("$bin" schedule --name 'UI placement' -- true)
+"$bin" attach "$scheduled"
+test "$(auth "$base/fleet")" = 200
+grep -q '"alias":"here"' "$MARROW_HOME/reply"
+grep -q "$scheduled" "$MARROW_HOME/reply"
 test "$(auth "$base/node")" = 200
 grep -q '"hostname"' "$MARROW_HOME/reply"
 test "$(auth -H 'Host: example.org' "$base/attempts")" = 403

@@ -4,9 +4,10 @@ Marrow is an experimental task orchestrator written in [Blood](https://github.co
 The goal: run work on your own machines, disconnect, and come back to a durable
 record of what ran, where, why, and with which inputs and outputs.
 
-**Status:** run trusted commands locally, in Apple Containers or on a trusted SSH
-host. Each target owns its supervision, logs and history. No cluster, automatic
-placement or artifact transfer yet.
+**Status:** schedule trusted commands across a Mac and Linux machines, or pick
+a target explicitly. Marrow checks capabilities and load, transfers missing
+inputs, and saves the placement decision. Each target owns its processes,
+logs and outputs. One controller, no replication or automatic failover yet.
 
 ## Build and run
 
@@ -21,6 +22,47 @@ mise exec -- blood build -o ./marrow
 ```
 
 With mise activated in your shell, you can omit `mise exec --`.
+
+## Schedule your first task
+
+Start with just this machine. No server, container or configuration file needed.
+Run `join` once per node. This example uses a fresh private controller directory.
+
+```sh
+export MARROW_HOME="$(mktemp -d)"
+./marrow join here local --slots 2
+./marrow nodes
+./marrow plan --require tool:cp --input README.md --output result.md -- cp README.md result.md
+id=$(./marrow schedule --name 'Copy README' --require tool:cp \
+  --input README.md --output result.md -- cp README.md result.md)
+./marrow attach "$id"
+./marrow fetch "$id" result.md "$MARROW_HOME/$id.result.md"
+cmp README.md "$MARROW_HOME/$id.result.md"
+./marrow explain "$id"
+```
+
+`plan` probes nodes and caches inputs locally without transferring or launching.
+`schedule` probes again and runs in a fresh directory, **not a sandbox**. Repeat
+`--input PATH` and `--output NAME` for up to 16 files each, 8 MiB per file.
+Use distinct flat names (letters, digits, `.`, `_`, `-`). `fetch` verifies
+content and refuses to overwrite an existing destination.
+
+To grow the fleet, install a matching `marrow` on each [target](#run-on-a-target),
+then register it with `./marrow join arm container:marrow-lab` or
+`./marrow join builder ssh:my-host`. Try `--require linux,arm64,tool:git`.
+All requirements must match. By default `--policy locality` minimizes missing
+input bytes, then busy slots as a fraction of capacity. `--policy spread`
+reverses those priorities. Ties go to the first alias alphabetically.
+
+- `nodes --json` refreshes inventory. `drain ALIAS` stops new placements,
+  `resume ALIAS` restores them, and `leave ALIAS` removes the member.
+- `placements` lists scheduled IDs. `attach`, `logs`, `inspect`, `status` and
+  `cancel` follow the recorded destination even after `leave`. `history` stays local.
+- An **unconfirmed** dispatch might have started. Inspect the ID before retrying.
+  A new submission can repeat side effects.
+
+See the [three-node demo and measured results](docs/evidence/fleet.md) and
+[fleet protocol](docs/specifications/fleet.md).
 
 ## Try the monitors
 
@@ -43,7 +85,10 @@ ID, then **↑/↓** or **j/k** to navigate. Filter by state, inspect events or 
 pause and copy output, start a demo or cancel an attempt. The outcome strip
 shows up to 32 recent attempts, newest on the right. Both monitors preview
 the last 16 KiB; `logs` prints the full output.
-Neither monitor must stay open for tasks to run.
+In the browser, switch to **Fleet** for the last observed inventory and the
+32 latest placement decisions. Expand one to see why each node was selected
+or rejected. Run `./marrow nodes` to refresh observations. The **Tasks** tab
+and terminal console show local attempts. Neither monitor must stay open.
 
 The [dashboard](docs/specifications/monitor.md) and all assets ship inside the
 binary. It listens on a random port on `127.0.0.1`. Anyone with the link and
@@ -98,7 +143,7 @@ For a disposable Apple Containers target, with a Linux ARM64 build available:
 
 ```sh
 container run -d --name marrow-lab --arch arm64 ubuntu:24.04 sleep 3600
-container cp ./marrow-linux-arm64 marrow-lab:/usr/local/bin/marrow
+container cp .tools/marrow-linux-arm64 marrow-lab:/usr/local/bin/marrow
 container exec marrow-lab chmod 755 /usr/local/bin/marrow
 # Run the commands above. Remove the target and its history when done:
 container stop marrow-lab
@@ -120,6 +165,9 @@ sh tests/smoke.sh ./marrow
 sh tests/ui.sh ./marrow  # requires curl
 # Optional, on a running disposable target:
 sh tests/target.sh container:marrow-lab ./marrow
+# Apple Silicon, Apple container running, x86 translation, Python 3 and network:
+python3 tests/fleet.py --build  # build all three binaries and run in disposable containers
+python3 tests/fleet.py          # repeat fleet checks with existing binaries
 ```
 
 `blood pkg fetch` installs Blood's `http` and `verify` packages and their locked dependencies.
@@ -140,5 +188,6 @@ without authoring configuration files or installing external services.
 - [Vocabulary](CONTEXT.md)
 - [Architecture and milestones](docs/architecture.md)
 - [Why the core is deterministic](docs/adr/0001-deterministic-core.md)
+- [Why fleet membership is separate from consensus](docs/adr/0002-fleet-authority.md)
 
 Licensed under [Apache-2.0](LICENSE).

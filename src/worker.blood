@@ -1,0 +1,164 @@
+namespace marrow
+
+priv const MAX_EXCHANGE: u64 = 12582912
+
+@derive(std.Json)
+priv struct FleetRequest {
+    pub version: u8,
+    pub op: str,
+    pub identity: str = "",
+    pub id: str = "",
+    pub name: Option<str> = .None,
+    pub args: Vec<str> = [],
+    pub limit: u64 = 0,
+    pub requirements: Vec<str> = [],
+    pub workspace: Workspace = Workspace {},
+    pub file: Option<Artifact> = .None,
+    pub data: str = "",
+}
+
+@derive(std.Json)
+priv struct FleetReply {
+    pub version: u8 = 1,
+    pub offer: Option<Offer> = .None,
+    pub file: Option<Artifact> = .None,
+    pub data: str = "",
+    pub id: str = "",
+}
+
+priv fn node_identity(root: str) -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    let path = "$root/node-id-v1"
+    if !std.sys.Fs.exists(path)? {
+        std.sys.Fs.with_lock("$root/node-id.lock", .Exclusive) {
+            if !std.sys.Fs.exists(path)? {
+                let bytes = std.sys.Random.bytes(24) catch {
+                    std.os.Errno { code } => fail std.sys.io_of(code, "node identity"),
+                }
+                std.sys.Fs.write_atomic(path, std.enc.hex_str(bytes))?
+            }
+        }?
+    }
+    let value = std.sys.Fs.read_text(path) catch {
+        std.Malformed {} => fail std.sys.io(.Invalid, path),
+        _ => ?,
+    }
+    if !lowercase_hex(value, 48) { fail std.sys.io(.Invalid, path) }
+    value
+}
+
+priv fn available_cpus(logical: u64, cpu_max: str) -> u64 {
+    let (quota, period) = std.sys.parse_cgroup_cpu_max(cpu_max)
+    if quota == 0 { return logical }
+    std.num.min(logical, std.num.max(1, quota / period))
+}
+
+priv fn inspect_node(root: str, identity: str, req: FleetRequest, cpus: u64) -> Offer
+    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let info = host_info()
+    let quota = if std.os.target() == .Linux { std.sys.Fs.read_text("/sys/fs/cgroup/cpu.max") ?? "" } else { "" }
+    let capabilities: Vec<str> = [if info.platform == "macOS" { "macos" } else { "linux" }, info.arch.clone()]
+    let tools: Vec<str> = ["sh", "git", "python3", "node", "clang", "swift", "blood", "docker", "nvidia-smi"]
+    for need in req.requirements {
+        if need.starts_with("tool:") {
+            let tool = need[5..need.len()].clone()
+            if portable(tool) && !tools.contains(tool) { tools.push(move tool) }
+        }
+    }
+    for tool in tools {
+        if std.sys.which(tool, .AllowScripts) is .Some(_) { capabilities.push("tool:$tool") }
+    }
+    if std.sys.Fs.exists("/dev/nvidia0") ?? false { capabilities.push("gpu:nvidia") }
+    let active: u64 = 0
+    for id in attempt_ids(root)? {
+        if load_record("$root/$id")?.code is .None { active += 1 }
+    }
+    let hits: Vec<str> = []
+    for file in req.workspace.inputs {
+        if !hits.contains(file.digest) && cached(root, file) { hits.push(file.digest.clone()) }
+    }
+    let executable = true
+    if !req.args.is_empty() {
+        let program = req.args[0]
+        executable = staged(program, req.workspace) ||
+            ((!program.contains("/") || program.starts_with("/")) && std.sys.which(program, .AllowScripts) is .Some(_))
+    }
+    Offer { identity: identity.clone(), host: info.hostname.clone(), capabilities: move capabilities,
+        cpus: available_cpus(cpus, quota), active, hits: move hits, executable }
+}
+
+priv fn verified_payload(file: Artifact, text: str) -> Vec<u8> fails { std.sys.IoError } {
+    let bytes = std.enc.base64_decode_vec(text, .Standard) catch {
+        std.Malformed {} => fail std.sys.io(.Invalid, "invalid base64 artifact"),
+    }
+    if !matches(file, bytes) { fail std.sys.io(.Invalid, "artifact digest or size mismatch") }
+    bytes
+}
+
+priv fn worker(root: str, req: FleetRequest, cpus: u64) -> FleetReply
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
+    if req.version != 1 || !valid_workspace(req.workspace) || req.requirements.len() > 32 { fail std.sys.io(.Invalid, "fleet protocol or workspace") }
+    let identity = node_identity(root)?
+    if req.op == "probe" {
+        return FleetReply { offer: .Some(inspect_node(root, identity, req, cpus)?) }
+    }
+    if req.identity != identity { fail std.sys.io(.Denied, "target identity changed") }
+    if req.op == "store" {
+        let .Some(file) = req.file else { fail std.sys.io(.Invalid, "missing artifact metadata") }
+        publish(root, file, verified_payload(file, req.data)?)?
+        return FleetReply { file: .Some(file.clone()) }
+    }
+    if !valid_id(req.id) { fail std.sys.io(.Invalid, "invalid attempt ID") }
+    if req.op == "fetch" {
+        let dir = "$root/${req.id}"
+        if phase_of(load_record(dir)?) != .Succeeded { fail std.sys.io(.Denied, "outputs require success") }
+        let results = read_json<Results>("$dir/results.json")?
+        if results.version != 1 { fail std.sys.io(.Invalid, "unknown results version") }
+        for file in results.files {
+            if req.name == .Some(file.name.clone()) {
+                let bytes = read_object(root, file)?
+                return FleetReply { file: .Some(file.clone()), data: std.enc.base64_str(bytes, .Standard) }
+            }
+        }
+        fail std.sys.io(.NotFound, "undeclared output")
+    }
+    if req.op != "start" || req.args.is_empty() || req.args[0].is_empty() || std.json.encode(req.args).len() > MAX_REQUEST {
+        fail std.sys.io(.Invalid, "invalid launch request")
+    }
+    for arg in req.args { if arg.contains("\x00") { fail std.sys.io(.Invalid, "NUL in argument") } }
+    if req.name is .Some(name) && !valid_label(name) { fail std.sys.io(.Invalid, "invalid label") }
+    std.sys.Fs.with_lock("$root/admission.lock", .Exclusive) {
+        let offer = inspect_node(root, identity, req, cpus)?
+        let node = Member { alias: "self", target: "local", identity: identity.clone(), limit: req.limit }
+        let check = evaluate(node, offer, req.requirements, req.workspace)
+        if check.reason != "eligible" || check.missing_files != 0 {
+            fail std.sys.io(.Denied, "admission changed: ${check.reason}, ${check.missing_files} missing artifacts")
+        }
+        let id = submit_at(root, req.id, req.args, req.name, .Some(req.workspace.clone()))?
+        FleetReply { id: move id }
+    }?
+}
+
+priv fn exchange(target: str, req: FleetRequest) -> FleetReply
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = if target == "local" {
+        let local = std.sys.command(std.sys.Process.self_path()?)
+        std.sys.arg(mut local, "__fleet")
+        local
+    } else { transport(target, false, true)? }
+    cmd.timeout_ns = if req.op == "probe" { 10000000000 } else { 60000000000 }
+    let body = std.json.encode(req)
+    if body.len() > MAX_EXCHANGE { fail std.sys.io(.Invalid, "fleet request too large") }
+    let child = std.sys.spawn_io(cmd, .{
+        stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true,
+    })?
+    child.write_all(body) catch {
+        std.sys.IoError { kind, path } => { child.abort(); fail std.sys.io(kind, path) },
+    }
+    let result = child.close()?
+    if !(result.status is .Code { code: 0 }) { fail std.sys.io(.Denied, "$target: ${cells(result.stderr, 180)}") }
+    let reply = std.json.decode<FleetReply>(result.stdout) catch {
+        std.json.Bad { .. } => fail std.sys.io(.Invalid, "bad fleet reply from $target"),
+    }
+    if reply.version != 1 { fail std.sys.io(.Invalid, "unknown reply version") }
+    reply
+}

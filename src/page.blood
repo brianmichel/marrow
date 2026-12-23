@@ -18,15 +18,21 @@ header{background:#161719;border-bottom:1px solid var(--line)}header>.shell{heig
 [hidden]{display:none!important}@media(max-width:1150px){.signal{display:none}.filter{justify-content:center;padding-inline:10px}.facts{gap:12px}.workspace{gap:12px}.toolbar{padding:0 8px}.tab{padding-inline:8px}}
 @media(max-width:900px){.workspace{grid-template-columns:1fr;height:auto}.pane:first-child{max-height:41vh}.pane:last-child{min-height:460px}.screen{max-height:44vh}.hint{display:none}.node .mono{display:none}.heading{padding:22px 0}.filter{flex-direction:column;gap:1px;font-size:12px;padding:9px 3px}.filter svg{display:none}.filter b{font-size:20px}.row{padding:12px 15px}.pad{padding:18px}.overview{margin-bottom:12px}}
 @media(max-width:560px){.shell{width:94vw}.brand{font-size:20px}.node,.divider{display:none}.facts{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.filter{font-size:11px}.tag{font-size:11px}.tool span,.tab svg{display:none}.tab{font-size:12px}.screen pre{font-size:12px;padding:0 9px}.logline{gap:8px}.bottom{padding:9px 12px}.pad{padding:15px}.primary,.button{padding:8px 10px}.idline code{font-size:11px}.actions{flex-wrap:wrap}.workspace{min-height:0}footer{font-size:11px}.heading{padding:16px 0}.row{gap:9px}.row code{font-size:10px}}
+.switch{padding:3px;border:1px solid var(--line);border-radius:8px;gap:2px;background:#101113}.switch button{padding:5px 12px;font-weight:600;font-size:13px;border-radius:5px;color:var(--muted)}.switch [aria-pressed=true]{background:#33363a;color:var(--text)}
+.nodes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(290px,100%),1fr));gap:14px;margin:16px 0 28px}.member{gap:12px;padding:18px}.chips{display:flex;flex-wrap:wrap;gap:5px}.chips code{background:var(--raised);border:1px solid var(--line);border-radius:4px;padding:2px 6px;font-size:11px;color:#c6cbd2}.member code,.decision code{overflow-wrap:anywhere}.member h2{font-size:17px}.decision{padding:20px;margin-top:14px;gap:14px}.decision summary{cursor:pointer;font-weight:600}.decision summary code{margin-left:10px;color:var(--muted)}.decision .event{margin:0;flex-wrap:wrap}.decision .event:last-child{border:0}.winner{color:var(--green)}.decision p{margin:12px 0;color:var(--muted)}#fleetView h2{font-size:18px}.fleetIntro{margin-top:20px}.fleetIntro code{color:var(--accent)}
+@media(max-width:560px){.switch button{padding:4px 8px}.decision{padding:12px}.decision summary code{display:block;margin:5px 0}.member h2{font-size:16px}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 <header><div class="shell between">
 <div class="line"><div class="brand line"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M3 25 9 7l7 18 7-18 6 18"/></svg>Marrow</div><span class="divider"></span><div class="node line"><span data-icon="node"></span><code class="ellipsis" id="host">localhost</code><span class="mono muted" id="os"></span></div></div>
+<div class="line"><nav class="switch line" aria-label="Monitor"><button id="tasksTab" aria-pressed="true">Tasks</button><button id="fleetTab" aria-pressed="false">Fleet</button></nav></div>
 <div class="line" id="live" role="status"><span class="light"></span><span id="sync">Connecting</span></div>
 </div></header>
 <main class="shell">
-<div class="heading between"><h1>Task monitor</h1><button id="demo" class="primary" data-icon="play">Run demo</button></div>
+<div class="heading between"><h1 id="heading">Task monitor</h1><button id="copyProbe" hidden class="button" data-icon="copy">Copy probe command</button><button id="demo" class="primary" data-icon="play">Run demo</button></div>
 <p class="notice" role="status" id="connection"></p><p class="notice" role="alert" id="notice"></p>
+<section id="fleetView" aria-label="Fleet" hidden><div class="between wrap"><h2>Nodes</h2><code id="asOf" class="muted"></code></div><div class="nodes" id="members"></div><div class="between wrap"><h2>Placement decisions</h2><span class="cap">Last 32 · newest first</span></div><div id="decisions"></div></section>
+<div id="taskView">
 <div class="overview line" role="group" aria-label="Filter attempts"><div class="signal" id="signal"><small>Recent outcomes</small><div id="strip" aria-hidden="true"></div></div></div>
 <div class="pane empty hero" id="welcome" hidden>
 <svg class="trace" viewBox="0 0 360 100" aria-hidden="true"><defs><pattern id="grid" width="12" height="12" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#54443e"/></pattern></defs><rect width="360" height="100" fill="url(#grid)"/><path d="M15 52H126l12-19 17 36 16-53 20 71 15-48 10 13h130" stroke="#ff835e" stroke-width="2.4"/><circle cx="345" cy="52" r="10" fill="#ff835e30"/><circle cx="345" cy="52" r="4" fill="#ff835e"/></svg>
@@ -52,7 +58,8 @@ header{background:#161719;border-bottom:1px solid var(--line)}header>.shell{heig
 <div class="screen" id="screen" tabindex="0" aria-label="Attempt output"></div>
 <div id="bottom" class="between bottom"><code id="stats"></code><span id="limit"></span></div>
 </section></div>
-<footer class="between"><span>Local execution</span><code id="updated"></code></footer>
+</div>
+<footer class="between"><span id="scope">Local execution</span><code id="updated"></code></footer>
 </main>
 <dialog id="confirm"><form method="dialog"><h2>Cancel this task?</h2><p id="warning"></p><div class="line"><button class="button" value="back" autofocus>Keep running</button><button class="button danger" value="yes">Cancel task</button></div></form></dialog>
 <div id="toast" role="status" hidden></div>
@@ -183,13 +190,58 @@ async function tail(){
    output=result;renderView(rows.find(r=>r.id===id))
  }catch(e){if(request===revision)text('notice','Output unavailable: '+e.message)}
 }
+let fleet=false, fleetData=''
+function renderFleet(payload){
+ if(payload===fleetData)return
+ const {inventory,placements}=JSON.parse(payload)
+ text('asOf',inventory.observed_ms?'Probed '+new Date(inventory.observed_ms).toLocaleString()+' · run marrow nodes to refresh':'Run marrow nodes to probe members')
+ const members=el('members');members.replaceChildren()
+ for(const row of inventory.nodes){
+   const card=node('article','','pane member'),top=node('div','','between'),o=row.offer
+   top.append(node('h2',row.member.alias),node('code',row.reason,row.reason==='eligible'?'winner':'muted'))
+   card.append(top,node('code',row.member.target,'muted'))
+   if(o && row.reason!=='identity changed'){
+     card.append(node('code',o.host+' · '+o.active+' / '+row.slots+' busy'))
+     const chips=node('div','','chips');for(const cap of o.capabilities)chips.append(node('code',cap));card.append(chips)
+   }
+   members.append(card)
+ }
+ if(!inventory.nodes.length){const help=node('div','','pane empty');help.append(node('h2','No nodes enrolled'),node('p','Register this node in your terminal, then probe the fleet.'),node('code','./marrow join here local && ./marrow nodes'));members.append(help)}
+ const list=el('decisions'),opened=new Set([...list.querySelectorAll('details[open]')].map(n=>n.id));list.replaceChildren()
+ for(const entry of placements){
+   const plan=entry.plan,winner=plan.selected.alias,d=node('details','','pane decision');d.id='decision-'+entry.id;d.open=opened.has(d.id) || (!fleetData && entry===placements[0])
+   const summary=node('summary',(entry.name || entry.program)+' → '+winner);summary.append(node('code',entry.id+' · '+(entry.acknowledged?'accepted':'unconfirmed')));d.append(summary)
+   d.append(node('p',plan.policy+' policy · '+entry.transferred.toLocaleString()+' bytes sent · '+(plan.requirements.join(', ') || 'no extra requirements')))
+   for(const c of plan.candidates){
+     const won=c.member.alias===winner,line=node('div','','event');line.append(node('b',c.member.alias,won?'winner':''),node('code',won?'selected':c.reason))
+     if(c.reason==='eligible')line.append(node('code',c.offer.active+'/'+c.slots+' busy · '+c.missing_bytes.toLocaleString()+' bytes missing','push'))
+     d.append(line)
+   }
+   for(const f of plan.workspace.inputs)d.append(node('p','Input · '+f.name),node('code',f.digest))
+   if(plan.workspace.outputs.length)d.append(node('p','Outputs · '+plan.workspace.outputs.join(', ')))
+   list.append(d)
+ }
+ if(!placements.length)list.append(node('p','Submit with marrow schedule to see why a node was selected.','muted fleetIntro'))
+ fleetData=payload
+}
+function switchView(showFleet){
+ fleet=showFleet;revision++;el('taskView').hidden=fleet;el('fleetView').hidden=!fleet;el('demo').hidden=fleet;el('copyProbe').hidden=!fleet
+ el('fleetTab').setAttribute('aria-pressed',fleet);el('tasksTab').setAttribute('aria-pressed',!fleet)
+ text('heading',fleet?'Fleet':'Task monitor');text('scope',fleet?'Recorded observations · no background probes':'Local execution');refresh()
+}
+el('tasksTab').onclick=()=>switchView(false);el('fleetTab').onclick=()=>switchView(true)
+el('copyProbe').onclick=()=>copy('./marrow nodes')
 async function refresh(){
  if(loading){queued=true;return}
  loading=true
  try{
-   rows=await (await api('/attempts')).json()
-   if(pendingID && rows.some(r=>r.id===pendingID)){select(pendingID);pendingID=''}
-   render();text('updated','Updated '+new Date().toLocaleTimeString());text('sync','Live');el('live').classList.remove('offline');text('connection','');await tail()
+   if(fleet){renderFleet(await (await api('/fleet')).text())}
+   else {
+     rows=await (await api('/attempts')).json()
+     if(pendingID && rows.some(r=>r.id===pendingID)){select(pendingID);pendingID=''}
+     render();if(!fleet)await tail()
+   }
+   text('updated','Updated '+new Date().toLocaleTimeString());text('sync','Live');el('live').classList.remove('offline');text('connection','')
  }catch(e){text('sync','Offline');el('live').classList.add('offline');text('connection','Refresh failed. Records may be stale. '+e.message)}
  finally{loading=false;if(queued){queued=false;refresh()}}
 }
@@ -217,7 +269,7 @@ el('demo').onclick=async()=>{
  }catch(e){text('notice',e.message)}finally{el('demo').disabled=false}
 }
 document.addEventListener('keydown',event=>{
- if(event.metaKey || event.ctrlKey || event.altKey || el('confirm').open)return
+ if(fleet || event.metaKey || event.ctrlKey || event.altKey || el('confirm').open)return
  if(event.target===el('search')){if(event.key==='Escape')el('search').blur();return}
  if(event.key==='/'){event.preventDefault();el('search').focus();return}
  if(event.target===el('screen'))return

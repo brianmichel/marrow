@@ -1,0 +1,151 @@
+namespace marrow
+
+@derive(std.Json)
+priv struct Receipt {
+    pub version: u8 = 1,
+    pub id: str,
+    pub name: Option<str>,
+    pub program: str,
+    pub plan: Plan,
+    pub acknowledged: bool = false,
+    pub transferred: u64 = 0,
+}
+
+priv fn receipt(root: str, id: str) -> Receipt needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !valid_id(id) { fail std.sys.io(.Invalid, "invalid placement ID") }
+    let path = "$root/placements/$id.json"
+    let entry = read_json<Receipt>(path)?
+    if entry.version != 1 || entry.id != id || entry.plan.version != 1 || entry.plan.selected is .None {
+        fail std.sys.io(.Invalid, path)
+    }
+    entry
+}
+
+priv fn placement_ids(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = "$root/placements"
+    if !std.sys.Fs.exists(dir)? { return [] }
+    let ids: Vec<str> = []
+    for item in std.sys.Fs.list(dir)? {
+        let pieces = item.name.split(".")
+        if pieces.len() == 2 && pieces[1] == "json" && valid_id(pieces[0]) { ids.push(pieces[0].clone()) }
+    }
+    ids.sort()
+    ids.reverse()
+    ids
+}
+
+priv fn show_placements(root: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    for id in placement_ids(root)? {
+        let entry = receipt(root, id)?
+        if entry.plan.selected is .Some(node) {
+            let status = if entry.acknowledged { "accepted" } else { "unconfirmed" }
+            std.sys.Stdio.write_out("$id\t${node.alias}\t$status\t${std.json.encode(entry.program)}\n")?
+        }
+    }
+}
+
+priv fn fetch_result(root: str, entry: Receipt, name: str, dest: str)
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let id = entry.id
+    let .Some(member) = entry.plan.selected else { fail std.sys.io(.Invalid, id) }
+    if !entry.plan.workspace.outputs.contains(name) { fail std.sys.io(.Invalid, "not a declared output") }
+    let reply = exchange(member.target, FleetRequest { version: 1, op: "fetch", identity: member.identity.clone(),
+        id: id.clone(), name: .Some(name.clone()) })?
+    let .Some(file) = reply.file else { fail std.sys.io(.Invalid, "missing output receipt") }
+    if file.name != name { fail std.sys.io(.Invalid, "output name mismatch") }
+    let data = verified_payload(file, reply.data)?
+    publish(root, file, data)?
+    write_new(dest, data, false)?
+}
+
+priv fn distribute(root: str, plan: Plan, member: Member) -> u64
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let present: Vec<str> = []
+    for candidate in plan.candidates {
+        if candidate.member == member && candidate.offer is .Some(offer) { present = offer.hits.clone() }
+    }
+    let sent: u64 = 0
+    for file in plan.workspace.inputs {
+        if present.contains(file.digest) { continue }
+        let data = read_object(root, file)?
+        let reply = exchange(member.target, FleetRequest { version: 1, op: "store", identity: member.identity.clone(),
+            file: .Some(file.clone()), data: std.enc.base64_str(data, .Standard) })?
+        if reply.file != .Some(file.clone()) { fail std.sys.io(.Invalid, "artifact not acknowledged") }
+        present.push(file.digest.clone())
+        sent += file.size
+    }
+    sent
+}
+
+priv fn place(root: str, args: Vec<str>)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let request = FleetRequest { version: 1, op: "probe" }
+    let policy = "locality"
+    let name: Option<str> = .None
+    let i: u64 = 1
+    while i < args.len() && args[i] != "--" {
+        if i + 1 >= args.len() { fail std.sys.io(.Invalid, "missing option value") }
+        let value = args[i + 1]
+        match (args[i]) {
+            "--require" => {
+                for need in value.split(",") {
+                    if need.is_empty() || need.len() > 128 || !valid_label(need) { fail std.sys.io(.Invalid, "invalid requirement") }
+                    request.requirements.push(need.clone())
+                }
+            },
+            "--name" => {
+                if !valid_label(value) { fail std.sys.io(.Invalid, "invalid label") }
+                name = .Some(value.clone())
+            },
+            "--policy" => {
+                if value != "locality" && value != "spread" { fail std.sys.io(.Invalid, "expected locality or spread") }
+                policy = value.clone()
+            },
+            "--input" => { request.workspace.inputs.push(capture(root, value)?) },
+            "--output" => { request.workspace.outputs.push(value.clone()) },
+            _ => fail std.sys.io(.Invalid, "unknown option ${args[i]}"),
+        }
+        i += 2
+    }
+    if i + 1 >= args.len() || args[i + 1].is_empty() { fail std.sys.io(.Invalid, "expected -- PROGRAM [ARGS]") }
+    if request.requirements.len() > 32 { fail std.sys.io(.Invalid, "too many requirements") }
+    if !valid_workspace(request.workspace) { fail std.sys.io(.Invalid, "duplicate or invalid workspace names or too many files") }
+    let command = args.slice(i + 1, args.len())
+    if std.json.encode(command).len() > MAX_REQUEST { fail std.sys.io(.Invalid, "command too large") }
+    request.args.push(command[0].clone())
+    let inv = inventory(root, roster(root)?, request)?
+    let choice = choose(inv.nodes, policy)
+    let plan = Plan { candidates: inv.nodes.clone(), requirements: request.requirements.clone(), policy: move policy,
+        workspace: request.workspace.clone(), selected: choice.clone() }
+    if args[0] == "plan" || choice is .None { std.sys.Stdio.write_out("${std.json.encode(plan)}\n")? }
+    let .Some(member) = choice else { fail std.sys.io(.NotFound, "no eligible node") }
+    if args[0] == "plan" { return }
+    let sent = distribute(root, plan, member)?
+    let id = attempt_id()
+    let entry = Receipt { id: id.clone(), name: name.clone(), program: command[0].clone(), plan: move plan, transferred: sent }
+    std.sys.Fs.make_dir_all("$root/placements")?
+    let path = "$root/placements/$id.json"
+    if std.sys.Fs.exists(path)? || std.sys.Fs.exists("$root/$id")? { fail std.sys.io(.Exists, id) }
+    std.sys.Fs.write_atomic(path, std.json.encode(entry))?
+    request.op = "start"
+    request.identity = member.identity.clone()
+    request.id = id.clone()
+    request.name = move name
+    request.args = move command
+    request.limit = member.limit
+    let reply = exchange(member.target, request) catch {
+        std.sys.IoError { kind, path: why } => fail std.sys.io(kind, "unconfirmed $id on ${member.alias}: $why"),
+    }
+    if reply.id != id { fail std.sys.io(.Invalid, "unconfirmed $id on ${member.alias}") }
+    entry.acknowledged = true
+    std.sys.Fs.write_atomic(path, std.json.encode(entry))?
+    std.sys.Stdio.write_out("$id\n")?
+}
+
+priv fn fleet_cli(root: str, args: Vec<str>)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Fs.with_lock("$root/fleet.lock", .Exclusive) {
+        if args[0] == "plan" || args[0] == "schedule" { place(root, args)? }
+        else { edit_members(root, args)? }
+    }?
+}

@@ -10,7 +10,10 @@ For this prototype a task has one attempt. The CLI reserves a private directory
 and publishes a versioned record before spawning a detached supervisor in the
 same binary. Only that supervisor may claim the attempt and launch the command.
 No queue, shell interpolation, network listener or continuously running daemon.
-Use the submitting working directory and environment for trusted local commands.
+`run` uses the submitting working directory and environment. `schedule` uses
+an attempt-private workspace on the selected node with that account's
+environment. The supervisor collects declared outputs before recording
+success. Collection failure changes exit zero to 125. See [fleet](fleet.md).
 
 The supervisor records Start before launching. It redirects both output streams
 to one file and owns the child process group. A cancel request is a marker,

@@ -1,0 +1,90 @@
+namespace marrow
+
+@derive(std.Json, Eq)
+priv struct Member {
+    pub alias: str,
+    pub target: str,
+    pub identity: str,
+    pub drained: bool = false,
+    pub limit: u64 = 0,
+}
+
+@derive(std.Json)
+priv struct Offer {
+    pub identity: str,
+    pub host: str,
+    pub capabilities: Vec<str>,
+    pub cpus: u64,
+    pub active: u64,
+    pub hits: Vec<str> = [],
+    pub executable: bool = true,
+}
+
+@derive(std.Json)
+priv struct Candidate {
+    pub member: Member,
+    pub offer: Option<Offer> = .None,
+    pub reason: str,
+    pub slots: u64 = 0,
+    pub missing_bytes: u64 = 0,
+    pub missing_files: u64 = 0,
+}
+
+@derive(std.Json)
+priv struct Plan {
+    pub version: u8 = 1,
+    pub policy: str,
+    pub requirements: Vec<str>,
+    pub workspace: Workspace,
+    pub candidates: Vec<Candidate>,
+    pub selected: Option<Member> = .None,
+}
+
+priv fn staged(program: str, work: Workspace) -> bool {
+    for file in work.inputs { if program == "./${file.name}" { return true } }
+    false
+}
+
+priv fn evaluate(member: Member, offer: Offer, requirements: Vec<str>, work: Workspace) -> Candidate {
+    let slots = if member.limit == 0 { offer.cpus } else { std.num.min(offer.cpus, member.limit) }
+    let result = Candidate { member: member.clone(), offer: .Some(offer.clone()), slots, reason: "eligible" }
+    if member.identity != offer.identity { result.reason = "identity changed"; return result }
+    if member.drained { result.reason = "drained"; return result }
+    if slots == 0 || slots > 1048576 || offer.active >= slots { result.reason = "full"; return result }
+    for need in requirements {
+        if !offer.capabilities.contains(need) { result.reason = "missing $need"; return result }
+    }
+    if !offer.executable { result.reason = "program unavailable"; return result }
+    let seen: Vec<str> = []
+    for file in work.inputs {
+        if !offer.hits.contains(file.digest) && !seen.contains(file.digest) {
+            result.missing_files += 1
+            result.missing_bytes += file.size
+            seen.push(file.digest.clone())
+        }
+    }
+    result
+}
+
+// Eligible slot counts are bounded. Compare fractions exactly, never using floats.
+priv fn preferred(a: Candidate, b: Candidate, policy: str) -> bool {
+    let .Some(left) = a.offer else { return false }
+    let .Some(right) = b.offer else { return true }
+    let x = left.active * b.slots
+    let y = right.active * a.slots
+    if policy == "spread" && x != y { return x < y }
+    if a.missing_bytes != b.missing_bytes { return a.missing_bytes < b.missing_bytes }
+    if x != y { return x < y }
+    a.member.alias < b.member.alias
+}
+
+priv fn choose(candidates: Vec<Candidate>, policy: str) -> Option<Member> {
+    let best: Option<u64> = .None
+    for i in 0..candidates.len() {
+        if candidates[i].reason != "eligible" { continue }
+        if best is .Some(j) && !preferred(candidates[i], candidates[j], policy) { continue }
+        best = .Some(i)
+    }
+    if best is .Some(i) { return .Some(candidates[i].member.clone()) }
+    .None
+}

@@ -2,6 +2,8 @@ Package {
     name: "marrow"
     src: "src"
     entry: "marrow.main"
+    // std.os.cpu_count needs the system layer; no custom FFI symbols.
+    ffi: .Some { value: Ffi { symbols: [] } }
     caps: [.Fs, .Clock, .Stdio, .Env, .Process, .Net, .Random, .Scheduler, .Tty]
     deps: [Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
     grants: [

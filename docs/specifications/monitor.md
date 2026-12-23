@@ -14,6 +14,11 @@ The launch link carries the credential in the fragment; treat it as sensitive.
 Stopping the server revokes it. This is a trusted single-user local tool, not
 a cluster API or a substitute for remote authentication.
 
+The authenticated `GET /fleet` route reads local membership, the last saved
+probe results and up to 32 placement receipts. It never contacts a target.
+An accepted placement means the target acknowledged dispatch, not that the
+command succeeded. Task controls operate only on local attempts.
+
 Cancel is an idempotent request, not a completion report. Recheck the record
 before writing its marker. A demo action starts only a fixed local sample.
 Interruption of either UI must leave supervised tasks running.

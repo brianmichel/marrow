@@ -6,6 +6,7 @@ priv const MAX_REQUEST: u64 = 65536
 priv struct TargetRequest {
     pub version: u8,
     pub args: Vec<str>,
+    pub identity: str = "",
 }
 
 priv fn allowed_command(args: Vec<str>) -> bool {
@@ -24,17 +25,22 @@ priv fn allowed_command(args: Vec<str>) -> bool {
     }
 }
 
-priv fn receive_request() -> Vec<str> needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn receive_json<T: std.Json>(limit: u64) -> T needs { std.sys.Stdio } fails { std.sys.IoError } {
     let buf = std.bytes.Bytes.new()
-    while std.sys.Stdio.read_in_max(mut buf, MAX_REQUEST + 1 - buf.len())? > 0 {
-        if buf.len() > MAX_REQUEST { fail std.sys.io(.Invalid, "request exceeds 64 KiB") }
+    while std.sys.Stdio.read_in_max(mut buf, limit + 1 - buf.len())? > 0 {
+        if buf.len() > limit { fail std.sys.io(.Invalid, "request too large") }
     }
-    let req = try {
-        std.json.decode<TargetRequest>(buf.to_str()?)?
-    } catch {
+    try { std.json.decode<T>(buf.to_str()?)? } catch {
         _ => fail std.sys.io(.Invalid, "invalid request"),
     }
-    if req.version != 1 || !allowed_command(req.args) { fail std.sys.io(.Invalid, "unsupported request") }
+}
+
+priv fn receive_request() -> Vec<str> needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random } fails { std.sys.IoError } {
+    let req = receive_json<TargetRequest>(MAX_REQUEST)?
+    if req.version == 2 {
+        if req.identity != node_identity(root_dir()?)? { fail std.sys.io(.Denied, "target identity changed") }
+    } else if req.version != 1 || !req.identity.is_empty() { fail std.sys.io(.Invalid, "unsupported request") }
+    if !allowed_command(req.args) { fail std.sys.io(.Invalid, "unsupported request") }
     move req.args
 }
 
@@ -62,7 +68,7 @@ priv fn hybrid_kex() -> str needs { std.sys.Process } fails { std.sys.IoError } 
     std.text.join(supported, ",")
 }
 
-priv fn transport(target: str, interactive: bool) -> std.sys.Command needs { std.sys.Process } fails { std.sys.IoError } {
+priv fn transport(target: str, interactive: bool, fleet: bool = false) -> std.sys.Command needs { std.sys.Process } fails { std.sys.IoError } {
     let parts = target.split(":")
     if parts.len() != 2 || !valid_target(parts[1]) { fail std.sys.io(.Invalid, "expected ssh:ALIAS or container:NAME") }
     if parts[0] == "container" {
@@ -70,7 +76,7 @@ priv fn transport(target: str, interactive: bool) -> std.sys.Command needs { std
         cmd.args = if interactive {
             ["exec", "-i", "-t", parts[1].clone(), "marrow", "console"]
         } else {
-            ["exec", "-i", parts[1].clone(), "marrow", "__request"]
+            ["exec", "-i", parts[1].clone(), "marrow", if fleet { "__fleet" } else { "__request" }]
         }
         return cmd
     }
@@ -80,15 +86,16 @@ priv fn transport(target: str, interactive: bool) -> std.sys.Command needs { std
     cmd.args = [if interactive { "-t" } else { "-T" }, "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oControlPath=none",
         "-oClearAllForwardings=yes", "-oForwardAgent=no", "-oConnectTimeout=10",
         "-oKexAlgorithms=${hybrid_kex()?}",
-        "--", parts[1].clone(), if interactive { "marrow console" } else { "marrow __request" }]
+        "--", parts[1].clone(), if interactive { "marrow console" } else if fleet { "marrow __fleet" } else { "marrow __request" }]
     cmd
 }
 
-priv fn on_target(target: str, args: Vec<str>) -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
+priv fn on_target(target: str, args: Vec<str>, identity: str = "") -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
     let interactive = args.len() == 1 && args[0] == "console"
     if !interactive && !allowed_command(args) { fail std.sys.io(.Invalid, "unsupported target command") }
     let cmd = transport(target, interactive)?
-    let body = std.json.encode(TargetRequest { version: 1, args: args.clone() })
+    let version: u8 = if identity.is_empty() { 1 } else { 2 }
+    let body = std.json.encode(TargetRequest { version, args: args.clone(), identity: identity.clone() })
     if body.len() > MAX_REQUEST { fail std.sys.io(.Invalid, "request exceeds 64 KiB") }
     let child = std.sys.spawn_io(cmd, .{
         stdin: if interactive { .Inherit } else { .Pipe }, stdout: .Inherit, stderr: .Inherit,
