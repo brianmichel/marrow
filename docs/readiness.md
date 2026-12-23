@@ -15,6 +15,41 @@ protocol or runtime require rerunning relevant checks.
 | Operations | Local CLI, [diagnosis](#read-only-diagnosis) and [dashboard](specifications/monitor.md) | Fleet health monitoring, clean upgrade/rollback and recovery drills |
 | Release and performance | [Local release checks](#local-release-candidates), [bounded CLI and scheduling measurements](evidence/budgets.md), [three-platform fault drill](evidence/soak.md) | Native x86-64 evidence, independent reproducibility, authenticated provenance, sustained fault and load runs against [budgets](architecture.md) |
 
+## Release review — 2026-12-23
+
+**Hold for production.** Product inputs `d75b026`, mise Blood 0.0.19,
+macOS 27.2.1 ARM64 and disposable Ubuntu 24.04 ARM64 and **translated**
+x86-64. The [minimum checks](#minimum-checkpoint-checks) passed in a fresh
+build tree. Check, lint and all 35 native tests passed on both ARM64 platforms,
+including the replication, replay, placement and attempt models. The standalone
+fleet build took 169.1 s. Smoke, UI, supervisor loss, CLI integration, Linux
+sync cuts, loopback SSH and three-target placement and transfer passed. The
+[new cancellation path](#pre-claim-cancellation) closes only the unclaimed
+startup cut, not the broader dispatch and recovery gate.
+
+A separate `python3 -u tests/fleet.py --soak` with those binaries repeated the
+[bounded drill](evidence/soak.md): 64 rounds per platform, 192 accepted
+attempts and marker writes, all 144 lost acceptance replies recovered, no
+extra starts or effects. Stale backup races: 11 on Mac, 15 Linux ARM64, 22
+translated x86-64. These commands waited for an effect before cancellation;
+they exercise existing active cancellation, **not** the new pre-launch path.
+
+The [unsigned candidate drill](specifications/release.md) built two fresh
+exports of the committed inputs. Both frozen fleet runs passed, all three
+pairs matched byte for byte (Mac ARM64 1,499,011 bytes; Linux ARM64 1,466,016;
+Linux x86-64 1,773,384). The observed SHA-256 of `SHA256SUMS` was
+`ba6266b546ff115bbd9ace86c1eb344a567232da9835846937a7656d1ac42532`.
+Offline verification, `shasum`, package rejection tests, installed Mac smoke,
+UI and supervision, and historical upgrade and **pre-write only** rollback
+passed. One lab and toolchain, not independent builders or a signed release.
+
+On the verified Mac candidate, [20 samples](evidence/budgets.md) gave
+process-cold `--help` p50/p95 3.44/6.87 ms and local `plan` 13.02/18.93 ms
+with no history, 49.02/57.77 ms with 2,048 successful records. **The 1 ms
+local scheduling target is still unmet** end to end. No cancellation-heavy
+history in this benchmark. No download timing, daemon, sustained pressure,
+physical power loss, hostile workload isolation or reviewed remote identity.
+
 ## Minimum checkpoint checks
 
 From a trusted checkout after `mise install` and `mise exec -- blood pkg fetch`:
