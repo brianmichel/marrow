@@ -85,6 +85,12 @@ sys.exit(p.returncode)
             cli('on', 'container:test', 'attach', task)
             for verb in ['attach', 'inspect', 'cancel', 'logs', 'status']:
                 cli(verb, task, ok=False)
+        scan = json.loads(cli('doctor', '--json'))['reports']
+        assert next(r for r in scan if r['id'] == task)['observation']['issues'] == ['remote_not_checked']
+        report, = json.loads(cli('doctor', task, '--json'))['reports']
+        assert not report['acknowledged'] and not receipt(task)['acknowledged']
+        assert report['observation']['issues'] == {'before': ['orphaned_receipt'], 'after': [],
+                                                    'mismatch': ['unverified_dispatch']}[mode]
         cli('reconcile', task, ok=mode == 'after')
         assert receipt(task)['acknowledged'] == (mode == 'after')
         if mode == 'after':

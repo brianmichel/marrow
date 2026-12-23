@@ -138,6 +138,19 @@ def check(binary, tmp, trace):
             assert json.loads(reply)['dispatch'] == start['dispatch']
     print('WORKER node ID creation and recovery; ten admission cuts; reservation fenced, no launch')
 
+    # Kill the accepting process after pending rename, before supervisor spawn.
+    home = tmp / 'worker-killed'
+    cli(home, 'capacity', '1')
+    cli(home, 'join', 'here', 'local')
+    start['identity'] = (home / 'node-id-v1').read_text()
+    fail_at(home, worker[:3] + ['@/capacity.json', '@'] + worker[3:], 15, '__fleet', request=start, error='SIGKILL')
+    obs = json.loads(cli(home, 'doctor', '--json'))['reports'][0]['observation']
+    assert obs == dict(state='unknown', phase='pending', code=None, issues=['unclaimed']), obs
+    cli(home, 'attach', '1-2', ok=False)
+    assert 'full' in cli(home, 'nodes')
+    assert not (home / 'effects').exists() and not (home / '1-2/claimed').exists()
+    print('STARTUP SIGKILL after pending rename: no launch; unknown, bounded attach and slot retained')
+
     for n in range(1, 6):
         home = tmp / f'supervisor-{n}'
         home.mkdir(mode=0o700)

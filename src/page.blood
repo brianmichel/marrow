@@ -84,7 +84,7 @@ const title=r => r.record.name || r.record.program.split('/').pop() || r.record.
 const submitted=r => new Date(Number(r.id.split('-')[0])/1000000)
 const clock=r => submitted(r).toLocaleTimeString([], {hour12:false})
 function duration(r){
- if(r.state==='unsupervised')return '—'
+ if(r.state==='unsupervised'||r.state==='unknown')return '—'
  const ms=r.record.elapsed_ms ?? (r.record.code==null ? Math.max(0,Date.now()-submitted(r)) : null)
  if(ms==null)return '—'
  if(ms<1000)return ms+' ms'
@@ -148,7 +148,7 @@ function render(){
  text('duration',duration(r));text('exit',r.record.code ?? '—');text('submitted',clock(r));el('submitted').title=submitted(r).toLocaleString()
  const phase=el('phase')
  if(phase.textContent!==r.state){phase.className='tag line '+r.state;phase.replaceChildren(icon(r.state),r.state)}
- text('lost',r.state==='unsupervised'?'Supervisor lost. The process may still be running. Check the node before retrying.':'')
+ text('lost',r.state==='unsupervised'?'Supervisor lost. The process may still be running. Check the node before retrying.':r.state==='unknown'?'Supervision unknown. Check the node before retrying.':'')
  el('cancel').hidden=r.record.code!=null || r.state==='cancelling' || r.state==='unsupervised'
  renderView(r)
 }

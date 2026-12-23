@@ -23,6 +23,7 @@ priv struct FleetReply {
     pub version: u8 = 1,
     pub dispatch: str = "",
     pub offer: Option<Offer> = .None,
+    pub observation: Option<Observation> = .None,
     pub file: Option<Artifact> = .None,
     pub data: str = "",
     pub id: str = "",
@@ -42,6 +43,13 @@ priv fn node_identity(root: str) -> str needs { std.sys.Fs, std.sys.Random } fai
         if std.sys.Fs.exists(path)? { sync_record(path)? }
         else { persist(path, random_tag()?)? }
     }?
+    read_identity(root)?
+}
+
+priv fn read_identity(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$root/node-id-v1"
+    let info = std.sys.Fs.stat(path)?
+    if info.kind != .File || info.len != 48 { fail std.sys.io(.Invalid, path) }
     let value = std.sys.Fs.read_text(path) catch {
         std.Malformed {} => fail std.sys.io(.Invalid, path),
         _ => ?,
@@ -149,6 +157,13 @@ priv fn check_dispatch(root: str, id: str, dispatch: str) needs { std.sys.Fs } f
 
 priv fn worker(root: str, req: FleetRequest, cpus: u64) -> FleetReply
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
+    if req.op == "diagnose" {
+        if req.version != 4 || !valid_id(req.id) || !lowercase_hex(req.identity, 48) ||
+            (!req.dispatch.is_empty() && !lowercase_hex(req.dispatch, 48)) || !valid_workspace(req.workspace) {
+            fail std.sys.io(.Invalid, "invalid diagnosis request")
+        }
+        return FleetReply { id: req.id.clone(), observation: .Some(diagnose_attempt(root, req.id, .Some(req.clone()))) }
+    }
     let supported = match (req.version) {
         1 => req.dispatch.is_empty() && req.op != "confirm",
         2 => if req.op == "confirm" { req.dispatch.is_empty() }
@@ -217,7 +232,7 @@ priv fn exchange(target: str, req: FleetRequest) -> FleetReply
         std.sys.arg(mut local, "__fleet")
         local
     } else { transport(target, false, true)? }
-    cmd.timeout_ns = if req.op == "probe" { 10000000000 } else { 60000000000 }
+    cmd.timeout_ns = if req.op == "probe" || req.op == "diagnose" { 10000000000 } else { 60000000000 }
     let body = std.json.encode(req)
     if body.len() > MAX_EXCHANGE { fail std.sys.io(.Invalid, "fleet request too large") }
     let child = std.sys.spawn_io(cmd, .{

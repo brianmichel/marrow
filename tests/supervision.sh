@@ -26,6 +26,7 @@ until "$bin" status "$id" | grep -q unsupervised; do
     i=$((i+1)); test "$i" -lt 30; sleep 0.1
 done
 "$bin" history | grep "$id" | grep -q unsupervised
+"$bin" doctor "$id" --json | grep -q '"state":"unsupervised"'
 "$bin" inspect "$id" | grep -q '"events":\["Start"\]'
 "$bin" nodes | grep -q full
 if "$bin" cancel "$id" 2>/dev/null; then exit 1; fi

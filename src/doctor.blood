@@ -1,0 +1,176 @@
+namespace marrow
+
+@derive(std.Json)
+priv struct Observation {
+    pub state: str,
+    pub phase: Option<str> = .None,
+    pub code: Option<u8> = .None,
+    pub issues: Vec<str> = [],
+}
+
+@derive(std.Json)
+priv struct Report {
+    pub id: str,
+    pub acknowledged: Option<bool> = .None,
+    pub observation: Observation,
+    pub advice: str = "",
+}
+
+@derive(std.Json)
+priv struct Diagnosis {
+    pub version: u8 = 1,
+    pub reports: Vec<Report> = [],
+}
+
+priv fn unknown(issue: str) -> Observation {
+    Observation { state: "unknown", issues: [issue.clone()] }
+}
+
+priv fn check_artifact(root: str, file: Artifact, role: str, mut issues: Vec<str>) needs { std.sys.Fs } {
+    let _ = read_object(root, file) catch {
+        std.sys.IoError { kind, .. } => {
+            let reason = if kind == .NotFound { "missing" } else { "invalid" }
+            issues.push("${reason}_$role:${file.name}")
+            return
+        },
+    }
+}
+
+priv fn check_workspace(root: str, dir: str, pin: Option<FleetRequest>, mut obs: Observation) needs { std.sys.Fs } {
+    let managed = pin is .Some(_) || (std.sys.Fs.exists("$dir/dispatch.json") ?? true) ||
+        (std.sys.Fs.exists("$dir/work") ?? true) || (std.sys.Fs.exists("$dir/workspace.json") ?? true)
+    if !managed { return }
+    let work = read_json<Workspace>("$dir/workspace.json") catch {
+        std.sys.IoError { kind, .. } => {
+            obs.issues.push(if kind == .NotFound { "missing_workspace" } else { "invalid_workspace" })
+            return
+        },
+    }
+    if !valid_workspace(work) { obs.issues.push("invalid_workspace"); return }
+    if pin is .Some(req) && work != req.workspace { obs.issues.push("workspace_mismatch") }
+    for file in work.inputs { check_artifact(root, file, "input", mut obs.issues) }
+    if obs.state != "succeeded" { return }
+    let results = read_json<Results>("$dir/results.json") catch {
+        std.sys.IoError { kind, .. } => {
+            obs.issues.push(if kind == .NotFound { "missing_results" } else { "invalid_results" })
+            return
+        },
+    }
+    if results.version != 1 || results.files.len() != work.outputs.len() { obs.issues.push("invalid_results"); return }
+    for i in 0..results.files.len() {
+        let file = results.files[i]
+        if !valid_artifact(file) || file.name != work.outputs[i] { obs.issues.push("invalid_results"); return }
+        check_artifact(root, file, "output", mut obs.issues)
+    }
+}
+
+priv fn diagnose_attempt(root: str, id: str, pin: Option<FleetRequest>) -> Observation needs { std.sys.Fs } {
+    let dir = "$root/$id"
+    if pin is .Some(req) {
+        let identity = read_identity(root) catch { std.sys.IoError { .. } => return unknown("invalid_identity") }
+        if identity != req.identity { return unknown("identity_mismatch") }
+    }
+    let info = std.sys.Fs.stat(dir) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return unknown(if pin is .Some(_) { "orphaned_receipt" } else { "missing_attempt" }),
+        std.sys.IoError { .. } => return unknown("unreadable_attempt"),
+    }
+    if info.kind != .Dir { return unknown("invalid_attempt_directory") }
+    if pin is .Some(req) {
+        check_dispatch(root, id, req.dispatch) catch { std.sys.IoError { .. } => return unknown("unverified_dispatch") }
+    }
+    let row = observe_attempt(dir, id) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return unknown("missing_record"),
+        std.sys.IoError { .. } => return unknown("invalid_record_or_supervision"),
+    }
+    let obs = Observation { state: row.state.clone(), phase: .Some(state_name(row.record)), code: row.record.code }
+    if !row.issue.is_empty() { obs.issues.push(row.issue.clone()) }
+    let output = try std.sys.Fs.stat("$dir/output")
+    if !(output is .Ok(data) && data.kind == .File) { obs.issues.push("missing_or_invalid_log") }
+    check_workspace(root, dir, pin, mut obs)
+    obs
+}
+
+priv fn valid_observation(obs: Observation) -> bool {
+    for issue in obs.issues { if cells(issue, 160) != issue { return false } }
+    let .Some(phase) = obs.phase else { return obs.state == "unknown" && obs.code is .None }
+    if phase == "pending" || phase == "running" || phase == "cancelling" {
+        return obs.code is .None && (obs.state == phase || obs.state == "unknown" || obs.state == "unsupervised")
+    }
+    if obs.state != phase { return false }
+    match (phase) {
+        "succeeded" => obs.code == .Some(0),
+        "failed" => obs.code is .Some(code) && code != 0,
+        "cancelled" => obs.code == .Some(130),
+        _ => false,
+    }
+}
+
+priv fn diagnose_receipt(root: str, entry: Receipt, contact: bool) -> Observation needs { std.sys.Fs, std.sys.Process } {
+    let .Some(node) = entry.plan.selected else { return unknown("invalid_receipt") }
+    if !lowercase_hex(node.identity, 48) || !valid_workspace(entry.plan.workspace) { return unknown("invalid_receipt") }
+    let eligible = false
+    for candidate in entry.plan.candidates {
+        if candidate.member == node && candidate.reason == "eligible" { eligible = true }
+    }
+    if !eligible { return unknown("invalid_receipt") }
+    let req = FleetRequest { version: 4, op: "diagnose", id: entry.id.clone(), identity: node.identity.clone(),
+        dispatch: entry.dispatch.clone(), workspace: entry.plan.workspace.clone() }
+    if node.target == "local" { return diagnose_attempt(root, entry.id, .Some(req)) }
+    if !contact { return unknown("remote_not_checked") }
+    let reply = exchange(node.target, req) catch {
+        std.sys.IoError { kind: .Invalid, .. } => return unknown("invalid_exchange"),
+        std.sys.IoError { .. } => return Observation { state: "offline", issues: ["transport_unavailable"] },
+    }
+    if reply.id == entry.id && reply.observation is .Some(obs) && valid_observation(obs) { return obs.clone() }
+    unknown("invalid_exchange")
+}
+
+priv fn diagnose_id(root: str, id: str, contact: bool) -> Report needs { std.sys.Fs, std.sys.Process } {
+    if std.sys.Fs.exists("$root/placements/$id.json") ?? true {
+        let entry = receipt(root, id) catch { std.sys.IoError { .. } => return Report { id: id.clone(), observation: unknown("invalid_receipt") } }
+        return Report { id: id.clone(), acknowledged: .Some(entry.acknowledged), observation: diagnose_receipt(root, entry, contact) }
+    }
+    Report { id: id.clone(), observation: diagnose_attempt(root, id, .None) }
+}
+
+priv fn advice(report: Report) -> str {
+    let obs = report.observation
+    let id = report.id
+    if obs.issues.contains("remote_not_checked") { return "Run marrow doctor $id to check the pinned worker." }
+    if obs.state == "offline" { return "Check transport and worker version; reconnect before drawing conclusions." }
+    if obs.state == "unsupervised" { return "Work may still be running. Check processes and effects on the worker; do not retry." }
+    if obs.issues.contains("unclaimed") { return "Startup not confirmed. Check the worker before retrying; the slot remains occupied." }
+    if obs.issues.contains("orphaned_receipt") { return "No attempt found. Check marrow explain $id and worker storage; do not redispatch." }
+    if obs.state == "unknown" { return "Recheck the original worker and storage; do not assume failure or retry." }
+    if !obs.issues.is_empty() { return "Check worker storage and verified backups; preserve the attempt." }
+    if report.acknowledged == .Some(false) { return "Check marrow explain $id; for tagged dispatches use marrow reconcile $id, never resubmit." }
+    if obs.state == "failed" { return "Review marrow logs $id and marrow inspect $id." }
+    ""
+}
+
+priv fn doctor(root: str, args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let json = args[args.len() - 1] == "--json"
+    let count = if json { args.len() - 1 } else { args.len() }
+    if count > 2 || (count == 2 && !valid_id(args[1])) { fail std.sys.io(.Invalid, "doctor [ID] [--json]") }
+    let ids: Vec<str> = []
+    if count == 2 { ids.push(args[1].clone()) }
+    else if std.sys.Fs.exists(root)? {
+        ids = placement_ids(root)?
+        for entry in std.sys.Fs.list(root)? {
+            if valid_id(entry.name) && !ids.contains(entry.name) { ids.push(entry.name.clone()) }
+        }
+        ids.sort()
+    }
+    let result = Diagnosis {}
+    for id in ids {
+        let report = diagnose_id(root, id, count == 2)
+        report.advice = advice(report)
+        if json { result.reports.push(move report) }
+        else {
+            let obs = report.observation
+            let receipt_state = if report.acknowledged == .Some(false) { "unconfirmed " } else { "" }
+            std.sys.Stdio.write_out("$id\t$receipt_state${obs.state}\t${std.text.join(obs.issues, ", ")}\t${report.advice}\n")?
+        }
+    }
+    if json { std.sys.Stdio.write_out("${std.json.encode(result)}\n")? }
+}

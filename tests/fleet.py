@@ -32,6 +32,7 @@ def build(suffix):
     blood('build', '-o', './marrow')
     print(run('python3', ROOT / 'tests/submissions.py').decode().strip())
     print(run('python3', ROOT / 'tests/admission.py', BIN).decode().strip())
+    print(run('python3', ROOT / 'tests/doctor.py', BIN).decode().strip())
     name = 'marrow-builder-' + suffix
     tools = ROOT / '.tools'
     tools.mkdir(exist_ok=True)
@@ -61,6 +62,7 @@ def build(suffix):
         for test in ('smoke', 'ui', 'supervision'):
             print(execute('sh', f'tests/{test}.sh', './marrow-arm64').decode().strip())
         print(execute('python3', 'tests/admission.py', './marrow-arm64').decode().strip())
+        print(execute('python3', 'tests/doctor.py', './marrow-arm64').decode().strip())
         print(execute('python3', 'tests/persistence.py', './marrow-arm64', '--trace').decode().strip())
         print(execute('sh', 'tests/loopback.sh', name).decode().strip())
         for arch in ('arm64', 'x64'):
@@ -85,6 +87,11 @@ def fleet(tmp, arm, x86):
 
     def decision(task):
         return json.loads(cli('explain', task))
+
+    def observation(task):
+        report, = json.loads(cli('doctor', task, '--json'))['reports']
+        assert report['id'] == task
+        return report['observation']
 
     def plan(*args, **kwargs):
         return json.loads(cli('plan', *args, **kwargs))
@@ -163,6 +170,7 @@ def fleet(tmp, arm, x86):
     run('container', 'cp', broken, f'{x86}:/root/.marrow/objects/{digest}')
     cli('fetch', warm, 'result.bin', tmp / 'corrupt', ok=False)
     assert not (tmp / 'corrupt').exists()
+    assert observation(warm)['issues'] == ['invalid_input:payload.bin', 'invalid_output:result.bin']
     repaired = schedule('--require', 'linux,x86_64', *inputs)
     assert wait(repaired).strip() == b'x86_64'
     assert decision(repaired)['transferred'] == source.stat().st_size
@@ -231,6 +239,7 @@ def fleet(tmp, arm, x86):
 
     run('container', 'stop', x86)
     assert nodes()['x86']['reason'] == 'unavailable'
+    assert observation(cold)['state'] == 'offline'
     assert schedule(*cold_args) == cold
     assert cli('lookup', 'transform-1').decode().strip() == cold
     print('KEY original ID returned while destination offline')
@@ -238,9 +247,13 @@ def fleet(tmp, arm, x86):
     run('container', 'start', x86)
     restarted = nodes()['x86']
     assert restarted['reason'] == 'eligible' and restarted['slots'] == 1
+    assert observation(cold)['state'] == 'succeeded'
     assert decision(cold) == receipt
     run('container', 'exec', x86, 'mv', '/root/.marrow/node-id-v1', '/root/retired-id')
+    assert observation(cold)['issues'] == ['invalid_identity']
+    run('container', 'exec', x86, 'test', '!', '-e', '/root/.marrow/node-id-v1')
     assert nodes()['x86']['reason'] == 'identity changed'
+    assert observation(cold)['issues'] == ['identity_mismatch']
     cli('inspect', cold, ok=False)
     assert plan('--require', 'linux,x86_64', '--', 'uname', ok=False)['selected'] is None
     print('FAILURE stopped node excluded; restart recovered; replacement fenced; original decision unchanged')

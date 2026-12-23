@@ -20,8 +20,10 @@ An accepted placement means the target acknowledged dispatch, not that the
 command succeeded. Task controls operate only on local attempts.
 
 Display [supervisor loss](local.md#supervisor-loss) as `unsupervised`, not a
-terminal state. Suppress cancellation controls and reject cancellation with
-HTTP 409 if an observer finds a claimed attempt without its supervisor.
+terminal state. Before claim or without lock evidence display `unknown` rather
+than inferring failure or progress. Suppress cancellation controls and reject
+cancellation with HTTP 409 if an observer finds a claimed attempt without its
+supervisor.
 
 Cancel is an idempotent request, not a completion report. Recheck the record
 before writing its marker. A demo action starts only a fixed local sample.

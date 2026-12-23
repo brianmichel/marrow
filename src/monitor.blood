@@ -5,24 +5,41 @@ priv struct AttemptRow {
     pub id: str,
     pub state: str,
     pub record: Record,
+    pub issue: str = "",
+}
+
+@derive(Copy, Eq)
+priv enum Supervision { Unclaimed, MissingLock, Busy, Released }
+
+priv fn observed_row(id: str, record: Record, evidence: Supervision) -> AttemptRow {
+    let row = AttemptRow { id: id.clone(), state: state_name(record), record: record.clone() }
+    if record.code is .Some(_) || evidence == .Busy { return row }
+    row.state = if evidence == .Released { "unsupervised" } else { "unknown" }
+    row.issue = match (evidence) {
+        .Unclaimed => "unclaimed",
+        .MissingLock => "missing_lock",
+        .Released => "supervisor_lost",
+        .Busy => "",
+    }
+    row
 }
 
 priv fn observe_attempt(dir: str, id: str) -> AttemptRow needs { std.sys.Fs } fails { std.sys.IoError } {
     let record = load_record(dir)?
-    if record.code is .None && std.sys.Fs.exists("$dir/claimed")? && std.sys.Fs.exists("$dir/supervisor.lock")? {
-        // The supervisor may have published its final event since our first read.
-        let latest: Option<Record> = std.sys.Fs.with_lock("$dir/supervisor.lock", .SharedNonBlocking) {
-            Option.Some(load_record(dir)?)
-        } catch {
-            std.sys.IoError { kind: .WouldBlock, .. } => .None,
-            _ => ?,
-        }
-        if latest is .Some(current) {
-            let state = if current.code is .None { "unsupervised" } else { state_name(current) }
-            return AttemptRow { id: id.clone(), state, record: current.clone() }
-        }
+    // Never block a starting supervisor's exclusive lock before it claims the attempt.
+    if record.code is .Some(_) || !std.sys.Fs.exists("$dir/claimed")? { return observed_row(id, record, .Unclaimed) }
+    if std.sys.Fs.stat("$dir/claimed")?.kind != .Dir { fail std.sys.io(.Invalid, "$dir/claimed") }
+    let path = "$dir/supervisor.lock"
+    if !std.sys.Fs.exists(path)? { return observed_row(id, record, .MissingLock) }
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    if std.sys.Fs.stat_fd(fd)?.kind != .File { fail std.sys.io(.Invalid, path) }
+    std.sys.Fs.lock(fd, .SharedNonBlocking) catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => return observed_row(id, record, .Busy),
+        _ => ?,
     }
-    AttemptRow { id: id.clone(), state: state_name(record), record: move record }
+    // The supervisor may have published its final event since our first read.
+    observed_row(id, load_record(dir)?, .Released)
 }
 
 priv fn snapshot(root: str) -> Vec<AttemptRow> needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -55,4 +72,27 @@ priv fn request_cancel(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } 
 priv fn demo(root: str) -> str
     needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     submit(root, [std.sys.Process.self_path()?, "__demo"], .Some("Heartbeat demo"))?
+}
+
+test "supervision evidence cannot invent an outcome or hide a terminal report" {
+    let records: Vec<Record> = [
+        .{ version: 2, program: "sh", events: [], code: .None },
+        .{ version: 2, program: "sh", events: [.Start], code: .None },
+        .{ version: 2, program: "sh", events: [.Start, .Cancel], code: .None },
+        .{ version: 2, program: "sh", events: [.Start, .Succeed], code: .Some(0) },
+        .{ version: 2, program: "sh", events: [.Start, .Fail], code: .Some(7) },
+        .{ version: 2, program: "sh", events: [.Cancel], code: .Some(130) },
+    ]
+    let phases: Vec<str> = ["pending", "running", "cancelling", "succeeded", "failed", "cancelled"]
+    let evidence: Vec<Supervision> = [.Unclaimed, .MissingLock, .Busy, .Released]
+    for i in 0..records.len() {
+        for e in evidence {
+            let row = observed_row("1-2", records[i], e)
+            if i >= 3 { assert row.state == phases[i] }
+            else if e == .Unclaimed || e == .MissingLock { assert row.state == "unknown" }
+            else if e == .Busy { assert row.state == phases[i] }
+            else { assert row.state == "unsupervised" }
+            assert row.record.events == records[i].events && row.record.code == records[i].code
+        }
+    }
 }

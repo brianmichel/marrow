@@ -22,13 +22,7 @@ priv fn save(dir: str, record: Record) needs { std.sys.Fs } fails { std.sys.IoEr
 
 priv fn load_record(dir: str) -> Record needs { std.sys.Fs } fails { std.sys.IoError } {
     let path = "$dir/attempt.json"
-    let record = try {
-        std.json.decode<Record>(std.sys.Fs.read_text(path)?)?
-    } catch {
-        std.Malformed {} => fail std.sys.io(.Invalid, path),
-        std.json.Bad { .. } => fail std.sys.io(.Invalid, path),
-        _ => ?,
-    }
+    let record = read_json<Record>(path)?
     if !valid_record(record) { fail std.sys.io(.Invalid, path) }
     record
 }

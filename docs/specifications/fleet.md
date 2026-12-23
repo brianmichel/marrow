@@ -1,4 +1,4 @@
-# Fleet protocols 1–3
+# Fleet protocols 1–4
 
 ## Membership and observations
 
@@ -114,3 +114,20 @@ Fetch requires a successful attempt and a declared output, verifies returned
 bytes and creates a new destination (never overwrites). This is not a sandbox:
 workloads run with the target user's authority. No automatic deletion, quotas,
 replication, directory transfer or promise of fsync on power loss.
+
+## Diagnosing a placement
+
+A controller scan leaves remote receipts `unknown` (`remote_not_checked`).
+Only explicit `doctor ID` may query a remote worker. Use fleet request v4,
+`op=diagnose`, ID, pinned identity, dispatch tag (empty only for legacy) and
+planned workspace, with the probe transport budget. Return the ID and a typed
+observation in the fleet reply. Do not probe, use a cached inventory, create
+identity or route again. A local placement uses the same checks in process.
+Validate identity and dispatch before disclosing attempt state. An empty tag
+cannot match a tagged record. A missing reservation on the pinned worker
+means an orphaned receipt **at observation**, not proof that start was never
+sent. A mismatched identity/tag or damaged evidence means `unknown`, not an
+outcome. No usable connection (`offline`, including transport failure or an
+older worker rejecting v4) is distinct from both a missing attempt and a
+recorded failure. Never automatically reconcile, release a slot or redispatch.
+This adds no persisted format. Both ends must run a matching build.

@@ -7,12 +7,12 @@ protocol or runtime require rerunning relevant checks.
 
 | Gate | Evidence so far | Still required |
 | --- | --- | --- |
-| Dispatch and recovery | [Fleet run](evidence/fleet.md), [submission faults](../tests/submissions.py), [handoff model](../src/target_tests.blood), [supervisor loss after claim](../tests/supervision.sh), [dispatch sync cuts](#dispatch-sync-cuts) | Startup loss, hung supervisors, power-loss ordering, verified backup and restore, safe operator reconciliation |
+| Dispatch and recovery | [Fleet run](evidence/fleet.md), [submission faults](../tests/submissions.py), [handoff model](../src/target_tests.blood), [startup and supervisor loss](#read-only-diagnosis), [dispatch sync cuts](#dispatch-sync-cuts) | Recovery after startup loss, hung supervisors, power-loss ordering, verified backup and restore, safe operator reconciliation |
 | Placement and capacity | [Bounded scheduler](../src/scheduler_tests.blood), [worker ceilings and stale probes](#worker-admission) | Resource pressure, changing CPU quotas, sustained contention and scale tests |
 | Replicated control | [Authority boundary](adr/0002-fleet-authority.md) | Model partitions, terms, quorum changes and restart; implement and test replicated state, snapshots and fencing before HA claims |
 | Execution and storage | [Verified transfer](specifications/fleet.md), [file limit and injected ENOSPC](#dispatch-sync-cuts) | Isolation, bounded output and disk usage, retention that preserves live attempts and submission bindings, sustained volume exhaustion and recovery |
 | Identity and delegation | Pinned node and dispatch IDs, loopback access controls, [SSH lab transport](specifications/target.md) | Reviewed post-quantum authentication and transport, enrollment, revocation and least-authority agent grants; never substitute random tags for authentication |
-| Operations | Local CLI and [dashboard](specifications/monitor.md) | Health diagnostics, failure reporting, clean upgrade/rollback and recovery drills |
+| Operations | Local CLI, [diagnosis](#read-only-diagnosis) and [dashboard](specifications/monitor.md) | Fleet health monitoring, clean upgrade/rollback and recovery drills |
 | Release and performance | Native Apple Silicon and Linux ARM64, translated Linux x86-64 | Native x86-64 evidence, reproducible build and provenance checks, sustained fault and load runs against [budgets](architecture.md) |
 
 ## Minimum checkpoint checks
@@ -28,6 +28,7 @@ sh tests/smoke.sh ./marrow
 sh tests/supervision.sh ./marrow
 sh tests/ui.sh ./marrow
 python3 tests/submissions.py
+python3 tests/doctor.py
 python3 tests/admission.py  # requires at least two available CPUs
 python3 tests/persistence.py
 python3 -u tests/fleet.py --build
@@ -39,6 +40,48 @@ access. Its output identifies the exact binaries tested. Use disposable state;
 never corrupt, stop or replace an operator's nodes to exercise a failure path.
 Do not report skipped gates as passing. Record the platform, workload, failure
 injection, expected result, observed result and remaining limits for each drill.
+
+## Read-only diagnosis
+
+2026-12-23, Blood 0.0.19: [observation rules](specifications/local.md#read-only-diagnosis-and-following-output)
+and [worker request v4](specifications/fleet.md#diagnosing-a-placement).
+`python3 -u tests/fleet.py --build` passed on Apple Silicon macOS 27.2.1,
+Ubuntu 24.04 ARM64 and translated Linux x86-64. Both native platforms passed
+16 Blood tests. The [observation table](../src/monitor.blood) compared all
+six phases with four evidence cases (unclaimed, missing lock, busy, released).
+All 24 combinations preserved events and codes; terminal reports won.
+
+- Linux ARM64 [fault injection](../tests/persistence.py) killed the accepting
+  worker at the directory flush after pending rename and before supervisor
+  spawn. As expected, no claim or workload effect appeared. `doctor` reported
+  `unknown` / `pending` / `unclaimed`, `attach` detached and the node stayed
+  full. On both native platforms, [killing a claimed supervisor](../tests/supervision.sh)
+  produced `unsupervised` and surviving output, not `failed` or a free slot.
+- On both native platforms [CLI tests](../tests/doctor.py) checked exit 125
+  for unclaimed and legacy lockless attempts and exit 7 for recorded failure.
+  FIFO and symlink logs and FIFO records failed promptly. A malformed receipt
+  and a partial reservation did not hide readable records. Missing inputs,
+  same-size damaged or absent outputs and invalid or missing results were
+  reported separately from success. Report reads left names, inode numbers,
+  sizes and modification times unchanged. On macOS a pipe reader paused after
+  output began, appended to a 1 MiB log and resumed: `logs` and unsupervised
+  `attach` each drained exactly the initial MiB and exited 0 and 125 respectively.
+- On macOS the [transport shim](../tests/submissions.py) dropped start before
+  and after delivery and changed a dispatch tag. Diagnosis distinguished an
+  orphaned receipt, matching record and unverified dispatch without acknowledging
+  any. On the [translated worker](../tests/fleet.py), a damaged cache appeared
+  in both input and output findings. Stop, restart, missing identity and changed
+  identity produced offline, success, invalid identity and identity mismatch
+  respectively. Diagnosis did not regenerate the missing identity.
+- With a separate Mac transport shim, a controller from `4452344` scheduled
+  and attached through a new worker. A new controller diagnosed that receipt.
+  Malformed, wrong-ID and phase/code-inconsistent replies yielded `unknown`
+  with `invalid_exchange`, not a command outcome.
+
+These are point observations, not recovery. Startup can finish after an observer
+leaves. No hung-holder detection, deadline on blocked I/O, concurrent hostile
+changes, full-home integrity audit, physical power-loss test or native x86-64
+coverage. Scans verify referenced objects and may be expensive for long histories.
 
 ## Worker admission
 

@@ -102,6 +102,31 @@ See [dispatch persistence and its limits](docs/specifications/persistence.md).
 See the [three-node demo and measured results](docs/evidence/fleet.md) and
 [fleet protocol](docs/specifications/fleet.md).
 
+## Diagnose incomplete work
+
+```sh
+./marrow doctor                # local history and receipts; no remote calls
+./marrow doctor "$id" --json   # follow this placement to its pinned worker
+```
+
+`doctor` checks the record, supervision, log file, workspace and cached
+artifacts without changing Marrow state. It never starts, cancels, confirms
+or frees work. Remote checks need a matching worker. A scan leaves remote
+receipts `remote_not_checked`; use an explicit ID to check one.
+
+- **unknown**: evidence is missing or inconsistent. `unclaimed` may be normal
+  startup or a crash before claim. `orphaned_receipt` means no attempt directory
+  was found on the pinned worker. Recheck the node and storage before acting.
+- **unsupervised**: the supervisor lock was released after claim without a
+  terminal record. Check for surviving work and effects on the node.
+- **offline**: no usable connection. Check transport and worker version.
+- **failed**: a failure was recorded. Review `logs` and `inspect`.
+
+Only the last of these establishes failure. Missing artifacts don't change a
+recorded success. Read `reports[].observation` in [JSON version 1](docs/specifications/local.md#read-only-diagnosis-and-following-output)
+for `state`, recorded `phase`, `code` and `issues`. Exit zero means the report
+was produced, not that the work succeeded. A new submission can repeat effects.
+
 ## Try the monitors
 
 ```sh
@@ -159,8 +184,10 @@ Logs can still contain sensitive data and are not rotated. If a supervisor dies
 after claiming a new attempt, `status` and both monitors show **unsupervised**.
 `attach` drains available output, warns and exits 125. The workload may still
 be running. Check the node before retrying; Marrow keeps its slot reserved and
-refuses cancellation without a supervisor. Legacy records, hangs and crashes
-before claim can still leave `attach` waiting; Ctrl-C detaches.
+refuses cancellation on known supervisor loss. Before claim or without lock
+evidence, `attach` allows about two seconds for startup, then warns and exits
+125 if supervision is still **unknown**. A hung lock holder can still leave
+`attach` waiting; Ctrl-C detaches. Use `doctor ID` to investigate.
 
 ## Run on a target
 
@@ -207,6 +234,7 @@ sh tests/smoke.sh ./marrow
 sh tests/supervision.sh ./marrow  # kills only its own throwaway supervisor
 sh tests/ui.sh ./marrow  # requires curl
 python3 tests/submissions.py  # concurrent clients and lost responses
+python3 tests/doctor.py       # missing evidence, damaged files and bounded attach
 python3 tests/admission.py    # worker limits and stale starts; requires at least two CPUs
 python3 tests/persistence.py  # isolated file-size limit; Linux sync faults run in fleet --build
 # Optional, on a running disposable target:

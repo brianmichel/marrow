@@ -44,3 +44,45 @@ Refuse cancellation of an attempt known to be unsupervised. The workload may
 outlive its supervisor: reserve its slot, never signal a stored PID and never
 launch a replacement. The protocol does not detect a hung holder or guarantee
 that a supervisor starting up will reach its claim.
+
+## Read-only diagnosis and following output
+
+`doctor [ID] [--json]` observes, never repairs. With no ID scan the union of
+local attempt directories (including unpublished reservations) and placement
+IDs. Do not contact remote targets during a scan. With one ID follow its
+pinned receipt, if present, as described in [fleet](fleet.md#diagnosing-a-placement).
+Do not create the home, identity, lock or any marker, rewrite a receipt, send
+start, signal a process, or change admission. A report is not a durable
+confirmation or an atomic snapshot. Retry observations during publication.
+
+- A valid terminal report wins even without supervisor metadata. Only a
+  recorded failure means `failed`. Preserve the recorded phase and code
+  separately from the observation. Missing or invalid records mean `unknown`.
+- Before `claimed`, report `unknown` with `unclaimed`, even for a visible
+  pending record and even if the lock file exists. This covers a crash after
+  publication and before claim, **and** normal startup. Never contend with the
+  supervisor for the lock before claim. No elapsed time proves loss. A missing
+  lock after claim also means `unknown` (including legacy records). After
+  claim, use the nonblocking read-only lock check above. A busy lock is not
+  proof of progress. `unknown` and `unsupervised` are not events. Published
+  nonterminal work continues to occupy a slot.
+- For a readable record check for regular output, validate managed manifests
+  and verify the local cache against declared inputs and (only on recorded
+  success) collected results, including names, sizes and hashes. Artifact or
+  log damage does not rewrite the outcome. Check each ID independently; one
+  damaged record must not hide others. The JSON document has version 1 and a
+  `reports` array. Each item gives ID, nullable acknowledgement, observation
+  (`state`, nullable `phase` and `code`, `issues`) and advice. Exit zero means
+  a report was produced, not that work succeeded. Omit commands, labels, log
+  data, keys, tags and raw errors.
+- Open output nonblocking without following links. `logs` reads only the
+  length sampled before the first read; `attach` samples the length after
+  each observation so a surviving writer cannot starve a final drain. For unknown supervision allow
+  20 sleeps of 100 ms for startup, then detach with a warning and exit 125;
+  on known supervisor loss detach after the first drain. These are observer
+  exits, not command outcomes. Bad files fail instead of waiting on a FIFO.
+
+Assume private local storage and no hostile path replacement. This is not a
+watchdog for a wedged lock holder, blocked disk, transport or stdout, nor an
+integrity proof against a coordinated rewrite. Do not infer safe retry or
+remove a reservation based on any observation.
